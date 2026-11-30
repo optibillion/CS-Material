@@ -536,6 +536,106 @@ export function saveGrandBillFile(blob, distributorName) {
   downloadBlob(blob, filename)
 }
 
+function ledgerRowHTML(t, balance) {
+  const dateStr = format(new Date(t.at), 'dd.MM.yyyy')
+  if (t.type === 'payment') {
+    return `<tr style="background:#f0fdf4;border-bottom:1px solid #e5f7ea">
+      <td style="padding:8px 6px;font-size:11px;color:#1a1a1a">${dateStr}</td>
+      <td style="padding:8px 6px;font-size:11px;font-weight:700;color:#16a34a">Payment</td>
+      <td style="padding:8px 6px;font-size:11px;font-weight:700;color:#16a34a">Cash A/c</td>
+      <td style="padding:8px 6px;text-align:right;font-size:11px;font-weight:700;color:#16a34a">${fmt(t.amount)}</td>
+      <td style="padding:8px 6px;text-align:right;font-size:11px;color:#ccc">—</td>
+      <td style="padding:8px 6px;text-align:right;font-size:11px;font-weight:700;color:#1a1a1a">${fmt(Math.abs(balance))}</td>
+    </tr>`
+  }
+  const isReturn = t.type === 'return'
+  return `<tr style="border-bottom:1px solid #f0f0f0">
+    <td style="padding:8px 6px;font-size:11px;color:#1a1a1a">${dateStr}</td>
+    <td style="padding:8px 6px;font-size:11px;color:#1a1a1a">${isReturn ? 'Credit Note' : 'Purchase Invoice'}</td>
+    <td style="padding:8px 6px;font-size:11px;color:#1a1a1a">${isReturn ? 'Local Purchase Return' : 'Local Purchase'}</td>
+    <td style="padding:8px 6px;text-align:right;font-size:11px;font-weight:700;color:${isReturn ? '#dc2626' : '#ccc'}">${isReturn ? fmt(Math.abs(t.value)) : '—'}</td>
+    <td style="padding:8px 6px;text-align:right;font-size:11px;font-weight:700;color:${isReturn ? '#ccc' : '#bd0a0a'}">${isReturn ? '—' : fmt(t.value)}</td>
+    <td style="padding:8px 6px;text-align:right;font-size:11px;font-weight:700;color:#1a1a1a">${fmt(Math.abs(balance))}</td>
+  </tr>`
+}
+
+function buildLedgerHTML(data) {
+  const { distributor_name, distributor_location, distributor_phone, transactions, generated_at } = data
+  const date = format(new Date(generated_at || new Date()), 'dd MMM yyyy, hh:mm a')
+
+  const sortedAsc = transactions.slice().sort((a, b) => new Date(a.at) - new Date(b.at))
+  let balance = 0
+  const rows = sortedAsc.map(t => {
+    balance += t.type === 'payment' ? -t.amount : t.value
+    return ledgerRowHTML(t, balance)
+  }).join('')
+
+  const totalBooksGiven = sortedAsc.filter(t => t.type === 'issue').reduce((s, t) => s + t.qty, 0)
+  const totalBooksReturned = sortedAsc.filter(t => t.type === 'return').reduce((s, t) => s + t.qty, 0)
+  const totalBooks = totalBooksGiven - totalBooksReturned
+  const totalReceived = sortedAsc.filter(t => t.type === 'payment').reduce((s, t) => s + t.amount, 0)
+  const outstanding = balance
+
+  const summaryCard = (label, value, color) => `
+    <div style="flex:1;background:#f7f7f7;border-radius:8px;padding:12px;text-align:center">
+      <div style="font-size:18px;font-weight:800;color:${color}">${value}</div>
+      <div style="font-size:9px;color:#888;text-transform:uppercase;letter-spacing:0.5px;margin-top:2px">${label}</div>
+    </div>`
+
+  const body = `
+  <div style="padding:36px 48px 0;flex:1">
+    <table style="width:100%;border-collapse:collapse;margin-bottom:0">
+      <tr><td style="padding:6px 0;color:#999;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;width:120px;vertical-align:top">Generated</td>
+          <td style="padding:6px 0;font-size:13px;font-weight:600;color:#1a1a1a">${date}</td></tr>
+      <tr><td style="padding:6px 0;color:#999;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;vertical-align:top">Distributor</td>
+          <td style="padding:6px 0;font-size:13px;font-weight:600;color:#1a1a1a">${distributor_name}</td></tr>
+      ${distributor_location ? `<tr><td style="padding:6px 0;color:#999;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;vertical-align:top">Location</td>
+          <td style="padding:6px 0;font-size:13px;font-weight:600;color:#1a1a1a">${distributor_location}</td></tr>` : ''}
+      ${distributor_phone ? `<tr><td style="padding:6px 0;color:#999;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;vertical-align:top">Phone</td>
+          <td style="padding:6px 0;font-size:13px;font-weight:600;color:#1a1a1a">${distributor_phone}</td></tr>` : ''}
+    </table>
+    ${RULER}
+    <div style="font-size:13px;font-weight:800;text-align:center;color:#1a1a1a;margin-bottom:10px">New Invoice</div>
+    <table style="width:100%;border-collapse:collapse">
+      <thead>
+        <tr style="border-bottom:2px solid #1a1a1a">
+          <th style="padding:6px;text-align:left;font-size:9px;color:#888;text-transform:uppercase">(A) Date</th>
+          <th style="padding:6px;text-align:left;font-size:9px;color:#888;text-transform:uppercase">(B) Voucher Type</th>
+          <th style="padding:6px;text-align:left;font-size:9px;color:#888;text-transform:uppercase">(C) Particulars</th>
+          <th style="padding:6px;text-align:right;font-size:9px;color:#888;text-transform:uppercase">(D) To Pay (Dr)</th>
+          <th style="padding:6px;text-align:right;font-size:9px;color:#888;text-transform:uppercase">(E) To Receive (Cr)</th>
+          <th style="padding:6px;text-align:right;font-size:9px;color:#888;text-transform:uppercase">(F) Balance</th>
+        </tr>
+      </thead>
+      <tbody>${rows || `<tr><td colspan="6" style="padding:20px;text-align:center;font-size:11px;color:#aaa">No transactions yet</td></tr>`}</tbody>
+    </table>
+    <div style="border-top:2px solid #1a1a1a;margin-top:16px"></div>
+    <div style="display:flex;gap:10px;margin:16px 0 4px">
+      ${summaryCard('Total Books', totalBooks, '#1a1a1a')}
+      ${summaryCard('Total Received', `₹${fmt(totalReceived)}`, '#16a34a')}
+      ${summaryCard('Total Outstanding', `₹${fmt(Math.abs(outstanding))}`, '#bd0a0a')}
+    </div>
+    <div style="border-top:2px solid #1a1a1a"></div>
+  </div>
+  <div style="padding:28px 48px 36px;text-align:center">
+    ${RULER}
+    <div style="font-size:15px;font-weight:700;color:#1a1a1a;margin-bottom:6px">Champion Square Notes</div>
+    <div style="font-size:10px;color:#aaa;margin-bottom:6px">For queries, contact Champion Square.</div>
+    <div style="font-size:10px;font-weight:700;color:#bd0a0a;letter-spacing:1px">Excellence · Experience · Trust</div>
+  </div>`
+
+  return pageShell('Distributor Ledger — Champion Square', 'LEDGER STATEMENT', body)
+}
+
+export async function generateLedgerPdfBlob(data) {
+  return generatePDFFromHTML(buildLedgerHTML(data))
+}
+
+export function downloadLedgerPdf(blob, distributorName) {
+  const filename = `Ledger-${distributorName.replace(/\s+/g, '-')}.pdf`
+  downloadBlob(blob, filename)
+}
+
 function stockRowHTML(s, i) {
   const b = s.books || {}
   const lvl = [b.exam_level, b.unit, b.part].filter(Boolean).join(' › ')

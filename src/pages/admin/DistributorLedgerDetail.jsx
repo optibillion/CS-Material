@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
-import { ArrowLeft, MapPin, Phone, Plus, X, Package, RotateCcw, Wallet, IndianRupee } from 'lucide-react'
+import { ArrowLeft, MapPin, Phone, Plus, X, Package, RotateCcw, Wallet, IndianRupee, FileDown, Loader2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
 import { logAction } from '../../lib/audit'
+import { generateLedgerPdfBlob, downloadLedgerPdf } from '../../lib/receipt'
 
 const MODES = [
   { val: 'cash', label: 'Cash' },
@@ -107,6 +108,7 @@ export default function DistributorLedgerDetail() {
   const [payments, setPayments] = useState([])
   const [loading, setLoading] = useState(true)
   const [payModalOpen, setPayModalOpen] = useState(false)
+  const [downloadingPdf, setDownloadingPdf] = useState(false)
 
   useEffect(() => { fetchAll() }, [id])
 
@@ -164,6 +166,25 @@ export default function DistributorLedgerDetail() {
     return [...batchTx, ...paymentTx].sort((a, b) => new Date(b.at) - new Date(a.at))
   }, [allotments, payments])
 
+  async function handleDownloadPdf() {
+    if (downloadingPdf) return
+    setDownloadingPdf(true)
+    try {
+      const blob = await generateLedgerPdfBlob({
+        distributor_name: institution.name,
+        distributor_location: institution.location,
+        distributor_phone: institution.phone,
+        transactions,
+        generated_at: new Date().toISOString(),
+      })
+      downloadLedgerPdf(blob, institution.name)
+    } catch {
+      toast.error('Failed to generate ledger PDF')
+    } finally {
+      setDownloadingPdf(false)
+    }
+  }
+
   async function handleReceivePayment({ amount, date, mode, notes }) {
     const { error } = await supabase.from('distributor_payments').insert({
       institution_id: id,
@@ -205,6 +226,11 @@ export default function DistributorLedgerDetail() {
             {institution.phone && <span className="flex items-center gap-1"><Phone size={10} /> {institution.phone}</span>}
           </div>
         </div>
+        <button onClick={handleDownloadPdf} disabled={downloadingPdf}
+          className="flex items-center gap-2 bg-[#2a2a45] hover:bg-[#3a3a55] text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all flex-shrink-0 disabled:opacity-60">
+          {downloadingPdf ? <Loader2 size={16} className="animate-spin" /> : <FileDown size={16} />}
+          {downloadingPdf ? 'Preparing...' : 'Download PDF'}
+        </button>
         {ledgerAccess === 'edit' && (
           <button onClick={() => setPayModalOpen(true)}
             className="flex items-center gap-2 bg-[#bd0a0a] hover:bg-[#a00909] text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all flex-shrink-0">

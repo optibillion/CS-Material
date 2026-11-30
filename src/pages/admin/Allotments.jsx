@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
-import { Plus, Search, Building2, MapPin, Phone, Table2, X } from 'lucide-react'
+import { Plus, Search, Building2, MapPin, Phone, Table2, X, Wallet } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { logAction } from '../../lib/audit'
@@ -281,12 +281,20 @@ export default function Allotments() {
                     <p className="text-[#4b5563] text-xs mt-1">No contact info</p>
                   )}
                 </button>
-                <button
-                  onClick={() => setTotalsModal(inst)}
-                  className="w-full flex items-center justify-center gap-1.5 text-xs font-semibold py-2.5 border-t border-[#2a2a45] text-[#9ca3af] hover:text-white hover:bg-[#2a2a45] transition-all">
-                  <Table2 size={12} />
-                  View Total
-                </button>
+                <div className="grid grid-cols-2 border-t border-[#2a2a45]">
+                  <button
+                    onClick={() => setTotalsModal(inst)}
+                    className="flex items-center justify-center gap-1.5 text-xs font-semibold py-2.5 border-r border-[#2a2a45] text-[#9ca3af] hover:text-white hover:bg-[#2a2a45] transition-all">
+                    <Table2 size={12} />
+                    View Total
+                  </button>
+                  <button
+                    onClick={() => navigate(`${basePath}/distributors-ledger/${inst.id}`)}
+                    className="flex items-center justify-center gap-1.5 text-xs font-semibold py-2.5 text-[#9ca3af] hover:text-white hover:bg-[#2a2a45] transition-all">
+                    <Wallet size={12} />
+                    Ledger
+                  </button>
+                </div>
               </div>
             )
           })}
