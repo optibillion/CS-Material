@@ -91,12 +91,21 @@ function LeadDetailModal({ lead, onClose, onSetStatus, onSaveRemark, readOnly })
                     <div key={s} className="flex items-center gap-2 text-sm">
                       {active ? <CheckSquare size={16} className="text-emerald-400 flex-shrink-0" /> : <Square size={16} className="text-[#9ca3af] flex-shrink-0" />}
                       <span className={active ? 'text-white font-medium' : 'text-[#9ca3af]'}>{s}</span>
-                      {active && lead.contacted_at && <span className="text-[#4b5563] text-xs">· {safeFormat(lead.contacted_at, 'dd MMM yyyy, hh:mm a')}</span>}
+                      {active && lead.contacted_at && (
+                        <span className="text-[#4b5563] text-xs">
+                          · {safeFormat(lead.contacted_at, 'dd MMM yyyy, hh:mm a')}{lead.status_updated_by_user?.name ? ` · by ${lead.status_updated_by_user.name}` : ''}
+                        </span>
+                      )}
                     </div>
                   )
                 })}
                 {lead.remark && (
-                  <p className="text-[#9ca3af] text-xs bg-[#12121f] border border-[#2a2a45] rounded-lg p-2 mt-2">{lead.remark}</p>
+                  <div className="bg-[#12121f] border border-[#2a2a45] rounded-lg p-2 mt-2">
+                    <p className="text-[#9ca3af] text-xs">{lead.remark}</p>
+                    {lead.remark_updated_by_user?.name && (
+                      <p className="text-[#4b5563] text-[10px] mt-1 text-right">— {lead.remark_updated_by_user.name}</p>
+                    )}
+                  </div>
                 )}
               </div>
             ) : (
@@ -112,11 +121,18 @@ function LeadDetailModal({ lead, onClose, onSetStatus, onSaveRemark, readOnly })
                       </button>
                     )
                   })}
-                  {lead.status !== 'New' && lead.contacted_at && <span className="text-[#4b5563] text-xs">· {safeFormat(lead.contacted_at, 'dd MMM yyyy, hh:mm a')}</span>}
+                  {lead.status !== 'New' && lead.contacted_at && (
+                    <span className="text-[#4b5563] text-xs">
+                      · {safeFormat(lead.contacted_at, 'dd MMM yyyy, hh:mm a')}{lead.status_updated_by_user?.name ? ` · by ${lead.status_updated_by_user.name}` : ''}
+                    </span>
+                  )}
                 </div>
                 <div>
                   <textarea value={remark} onChange={e => setRemark(e.target.value)} placeholder="Remark (optional)" rows={2}
                     className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg px-3 py-2 text-white text-xs focus:outline-none focus:border-[#bd0a0a] placeholder-[#4b5563] resize-none" />
+                  {remark === (lead.remark || '') && lead.remark && lead.remark_updated_by_user?.name && (
+                    <p className="text-[#4b5563] text-[10px] mt-1 text-right">— {lead.remark_updated_by_user.name}</p>
+                  )}
                   {remark !== (lead.remark || '') && (
                     <button onClick={handleSaveRemark} disabled={savingRemark}
                       className="mt-1.5 text-xs px-3 py-1.5 rounded-lg bg-[#2a2a45] hover:bg-[#3a3a55] text-white font-medium transition-all disabled:opacity-50">
@@ -167,7 +183,7 @@ function LeadDetailModal({ lead, onClose, onSetStatus, onSaveRemark, readOnly })
 }
 
 export default function WebsiteFailedOrders() {
-  const { isViewAdmin } = useAuthStore()
+  const { isViewAdmin, profile } = useAuthStore()
   const [leads, setLeads] = useState([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
@@ -177,7 +193,7 @@ export default function WebsiteFailedOrders() {
   async function fetchLeads() {
     setLoading(true)
     const { data } = await supabase.from('website_failed_orders')
-      .select('*')
+      .select('*, status_updated_by_user:users!website_failed_orders_status_updated_by_fkey(name), remark_updated_by_user:users!website_failed_orders_remark_updated_by_fkey(name)')
       .order('attempt_date', { ascending: false })
       .limit(1000)
     setLeads(data || [])
@@ -192,18 +208,24 @@ export default function WebsiteFailedOrders() {
   }
 
   async function handleSetStatus(lead, status) {
-    const patch = { status, contacted_at: status !== 'New' ? new Date().toISOString() : null }
+    const marking = status !== 'New'
+    const patch = {
+      status,
+      contacted_at: marking ? new Date().toISOString() : null,
+      status_updated_by: marking ? (profile?.id || null) : null,
+    }
     const { error } = await supabase.from('website_failed_orders').update(patch).eq('id', lead.id)
     if (error) { toast.error('Failed to save — has add_website_failed_orders.sql been run in Supabase?'); return }
-    applyUpdate(lead.id, patch)
+    applyUpdate(lead.id, { ...patch, status_updated_by_user: marking ? { name: profile?.name } : null })
     toast.success(status === 'New' ? `${lead.status} unmarked` : `Marked as ${status.toLowerCase()}`)
   }
 
   async function handleSaveRemark(lead, remark) {
-    const patch = { remark: remark.trim() || null }
+    const trimmed = remark.trim()
+    const patch = { remark: trimmed || null, remark_updated_by: trimmed ? (profile?.id || null) : null }
     const { error } = await supabase.from('website_failed_orders').update(patch).eq('id', lead.id)
     if (error) { toast.error('Failed to save remark — has add_website_failed_orders_remark.sql been run in Supabase?'); return }
-    applyUpdate(lead.id, patch)
+    applyUpdate(lead.id, { ...patch, remark_updated_by_user: trimmed ? { name: profile?.name } : null })
     toast.success('Remark saved')
   }
 
