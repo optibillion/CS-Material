@@ -1,7 +1,7 @@
 import { Outlet, NavLink, useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../store/authStore'
 import { brand } from '../lib/brand'
-import { LayoutDashboard, Users, ShoppingCart, LogOut, Menu, X, Building2, Archive, Tag, ShoppingBag, Boxes, Globe, PhoneMissed } from 'lucide-react'
+import { LayoutDashboard, Users, ShoppingCart, LogOut, Menu, X, Building2, Archive, Tag, ShoppingBag, Boxes, Globe, PhoneMissed, Wallet } from 'lucide-react'
 import { useState } from 'react'
 import UniversalSearch from './UniversalSearch'
 import { useNewOrdersCount } from '../hooks/useNewOrdersCount'
@@ -15,12 +15,13 @@ const baseNavItems = [
 ]
 
 export default function IssuerLayout() {
-  const { profile, logout, allotmentAccess, stockAccess, priceAccess, websiteOrdersAccess, failedOrdersAccess, internalAccess } = useAuthStore()
+  const { profile, logout, allotmentAccess, stockAccess, priceAccess, ledgerAccess, websiteOrdersAccess, failedOrdersAccess, internalAccess } = useAuthStore()
   const newOrdersCount = useNewOrdersCount(websiteOrdersAccess)
   const newFailedOrdersCount = useNewFailedOrdersCount(failedOrdersAccess)
   const navItems = [
     ...baseNavItems,
     ...(allotmentAccess ? [{ to: '/issuer/allotments', label: 'Distributors', icon: Building2 }] : []),
+    ...(ledgerAccess ? [{ to: '/issuer/distributors-ledger', label: 'Distributors Ledger', icon: Wallet }] : []),
     ...(stockAccess ? [{ to: '/issuer/inventory', label: 'Inventory', icon: Archive }] : []),
     ...(priceAccess ? [{ to: '/issuer/books', label: 'Book Prices', icon: Tag }] : []),
     ...(websiteOrdersAccess ? [{ to: '/issuer/website-orders', label: 'Website Orders', icon: Globe }] : []),

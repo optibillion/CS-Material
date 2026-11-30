@@ -22,6 +22,8 @@ import AdminSales from './pages/admin/Sales'
 import AdminWebsiteOrders from './pages/admin/WebsiteOrders'
 import AdminWebsiteFailedOrders from './pages/admin/WebsiteFailedOrders'
 import AdminAllotments from './pages/admin/Allotments'
+import DistributorsLedger from './pages/admin/DistributorsLedger'
+import DistributorLedgerDetail from './pages/admin/DistributorLedgerDetail'
 import AdminInventory from './pages/admin/Inventory'
 import AdminUsers from './pages/admin/Users'
 import AdminReports from './pages/admin/Reports'
@@ -135,6 +137,8 @@ export default function App() {
           <Route path="website-failed-orders" element={<AdminWebsiteFailedOrders />} />
           <Route path="allotments" element={<AdminAllotments />} />
           <Route path="allotments/:id" element={<InstitutionDetail />} />
+          <Route path="distributors-ledger" element={<DistributorsLedger />} />
+          <Route path="distributors-ledger/:id" element={<DistributorLedgerDetail />} />
           <Route path="inventory" element={<AdminInventory />} />
           <Route path="users" element={<ProtectedFullAdmin><AdminUsers /></ProtectedFullAdmin>} />
           <Route path="reports" element={<AdminReports />} />
@@ -158,6 +162,8 @@ export default function App() {
           <Route path="internal" element={<Internal />} />
           <Route path="allotments" element={<AdminAllotments />} />
           <Route path="allotments/:id" element={<InstitutionDetail />} />
+          <Route path="distributors-ledger" element={<DistributorsLedger />} />
+          <Route path="distributors-ledger/:id" element={<DistributorLedgerDetail />} />
           <Route path="inventory" element={<AdminInventory />} />
           <Route path="books" element={<BookPrices />} />
           <Route path="website-orders" element={<AdminWebsiteOrders />} />
@@ -169,6 +175,8 @@ export default function App() {
           <Route index element={<AccountantDashboard />} />
           <Route path="allotments" element={<AdminAllotments />} />
           <Route path="allotments/:id" element={<InstitutionDetail />} />
+          <Route path="distributors-ledger" element={<DistributorsLedger />} />
+          <Route path="distributors-ledger/:id" element={<DistributorLedgerDetail />} />
           <Route path="inventory" element={<AdminInventory />} />
           <Route path="sales" element={<AccountantSalesView />} />
           <Route path="books" element={<BookPrices />} />

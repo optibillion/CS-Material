@@ -190,6 +190,14 @@ async function setPricePermission(user, level) {
   fetchUsers()
 }
 
+async function setLedgerPermission(user, level) {
+  const newVal = user.can_ledger === level ? null : level
+  const { error } = await supabase.from('users').update({ can_ledger: newVal }).eq('id', user.id)
+  if (error) { toast.error('Failed to update permission'); return }
+  logAction('USER_UPDATED', `${user.name} (@${user.username}) — can_ledger set to ${newVal || 'none'}`)
+  fetchUsers()
+}
+
 async function toggleWebsiteOrders(user) {
   const newVal = !user.can_view_website_orders
   const { error } = await supabase.from('users').update({ can_view_website_orders: newVal }).eq('id', user.id)
@@ -293,6 +301,10 @@ async function toggleInternalAccess(user) {
                         <span className="text-[#6b7280] text-xs w-20">Inventory</span>
                         <span className="text-xs px-2 py-0.5 rounded border bg-[#bd0a0a]/20 border-[#bd0a0a]/40 text-red-400 font-medium">edit</span>
                       </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[#6b7280] text-xs w-20">Ledger</span>
+                        <span className="text-xs px-2 py-0.5 rounded border bg-[#bd0a0a]/20 border-[#bd0a0a]/40 text-red-400 font-medium">edit</span>
+                      </div>
                     </div>
                   ) : u.role === 'issuer' ? (
                     <div className="space-y-2">
@@ -324,6 +336,17 @@ async function toggleInternalAccess(user) {
                           {['view', 'edit'].map(level => (
                             <button key={level} onClick={() => setPricePermission(u, level)}
                               className={`text-xs px-2 py-0.5 rounded border font-medium capitalize transition-all ${u.can_price === level ? (level === 'edit' ? 'bg-[#bd0a0a]/20 border-[#bd0a0a]/40 text-red-400' : 'bg-blue-500/20 border-blue-500/40 text-blue-400') : 'bg-[#12121f] border-[#2a2a45] text-[#4b5563] hover:text-[#9ca3af]'}`}>
+                              {level}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <p className="text-[#6b7280] text-xs mb-1">Distributors Ledger</p>
+                        <div className="flex gap-1">
+                          {['view', 'edit'].map(level => (
+                            <button key={level} onClick={() => setLedgerPermission(u, level)}
+                              className={`text-xs px-2 py-0.5 rounded border font-medium capitalize transition-all ${u.can_ledger === level ? (level === 'edit' ? 'bg-[#bd0a0a]/20 border-[#bd0a0a]/40 text-red-400' : 'bg-blue-500/20 border-blue-500/40 text-blue-400') : 'bg-[#12121f] border-[#2a2a45] text-[#4b5563] hover:text-[#9ca3af]'}`}>
                               {level}
                             </button>
                           ))}

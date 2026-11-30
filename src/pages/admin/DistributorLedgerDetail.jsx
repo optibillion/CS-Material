@@ -1,0 +1,283 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useParams, useNavigate, useLocation } from 'react-router-dom'
+import { supabase } from '../../lib/supabase'
+import { useAuthStore } from '../../store/authStore'
+import { ArrowLeft, MapPin, Phone, Plus, X, Package, RotateCcw, Wallet, IndianRupee } from 'lucide-react'
+import toast from 'react-hot-toast'
+import { format } from 'date-fns'
+import { logAction } from '../../lib/audit'
+
+const MODES = [
+  { val: 'cash', label: 'Cash' },
+  { val: 'upi', label: 'UPI' },
+  { val: 'bank_transfer', label: 'Bank Transfer' },
+  { val: 'cheque', label: 'Cheque' },
+  { val: 'other', label: 'Other' },
+]
+
+function ReceivePaymentModal({ open, onClose, onSave, institution }) {
+  const today = new Date().toISOString().slice(0, 10)
+  const [amount, setAmount] = useState('')
+  const [date, setDate] = useState(today)
+  const [mode, setMode] = useState('cash')
+  const [notes, setNotes] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (open) { setAmount(''); setDate(today); setMode('cash'); setNotes('') }
+  }, [open])
+
+  if (!open) return null
+
+  async function handleSave() {
+    const amt = parseFloat(amount)
+    if (!amt || amt <= 0) { toast.error('Enter a valid amount'); return }
+    if (!date) { toast.error('Pick a date'); return }
+    setSaving(true)
+    await onSave({ amount: amt, date, mode, notes: notes.trim() || null })
+    setSaving(false)
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 px-4">
+      <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl w-full max-w-md p-6">
+        <div className="flex items-start justify-between mb-5">
+          <div>
+            <h2 className="text-white font-semibold text-lg">Receive Payment</h2>
+            <p className="text-[#6b7280] text-sm mt-0.5">from {institution?.name}</p>
+          </div>
+          <button onClick={onClose} className="text-[#6b7280] hover:text-white p-1 rounded-lg hover:bg-[#2a2a45] transition-all">
+            <X size={18} />
+          </button>
+        </div>
+        <div className="space-y-4">
+          <div>
+            <label className="text-[#9ca3af] text-sm mb-1.5 block">Amount Received *</label>
+            <div className="relative">
+              <IndianRupee size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#6b7280]" />
+              <input type="number" min="0" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00"
+                className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg pl-8 pr-3 py-2.5 text-white text-sm focus:outline-none focus:border-[#bd0a0a] placeholder-[#4b5563]" />
+            </div>
+          </div>
+          <div>
+            <label className="text-[#9ca3af] text-sm mb-1.5 block">Date *</label>
+            <input type="date" value={date} onChange={e => setDate(e.target.value)} max={today}
+              className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg px-3 py-2.5 text-white text-sm focus:outline-none focus:border-[#bd0a0a]" />
+          </div>
+          <div>
+            <label className="text-[#9ca3af] text-sm mb-1.5 block">Mode *</label>
+            <div className="flex flex-wrap gap-2">
+              {MODES.map(m => (
+                <button key={m.val} onClick={() => setMode(m.val)}
+                  className={`text-xs px-3 py-1.5 rounded-lg border font-medium transition-all ${mode === m.val ? 'bg-[#bd0a0a] border-[#bd0a0a] text-white' : 'bg-[#12121f] border-[#2a2a45] text-[#9ca3af] hover:text-white'}`}>
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="text-[#9ca3af] text-sm mb-1.5 block">Notes</label>
+            <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={2} placeholder="Optional"
+              className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg px-3 py-2.5 text-white text-sm focus:outline-none focus:border-[#bd0a0a] resize-none placeholder-[#4b5563]" />
+          </div>
+        </div>
+        <div className="flex gap-3 mt-6">
+          <button onClick={onClose} className="flex-1 px-4 py-2.5 rounded-lg border border-[#2a2a45] text-[#9ca3af] hover:bg-[#2a2a45] text-sm transition-all">Cancel</button>
+          <button onClick={handleSave} disabled={saving}
+            className="flex-1 px-4 py-2.5 rounded-lg bg-[#bd0a0a] hover:bg-[#a00909] text-white font-semibold text-sm transition-all disabled:opacity-60">
+            {saving ? 'Saving...' : 'Save Entry'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export default function DistributorLedgerDetail() {
+  const { id } = useParams()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const { profile, ledgerAccess } = useAuthStore()
+  const basePath = location.pathname.startsWith('/admin') ? '/admin'
+    : location.pathname.startsWith('/accountant') ? '/accountant'
+    : '/issuer'
+
+  const [institution, setInstitution] = useState(null)
+  const [allotments, setAllotments] = useState([])
+  const [payments, setPayments] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [payModalOpen, setPayModalOpen] = useState(false)
+
+  useEffect(() => { fetchAll() }, [id])
+
+  async function fetchAll() {
+    setLoading(true)
+    const [{ data: inst }, { data: alts }, { data: pays }] = await Promise.all([
+      supabase.from('institutions').select('*').eq('id', id).single(),
+      supabase.from('allotments').select('qty, unit_mrp, discount_pct, allotted_at, is_reversal').eq('institution_id', id).order('allotted_at', { ascending: false }),
+      supabase.from('distributor_payments').select('*, users(name)').eq('institution_id', id).order('paid_at', { ascending: false }),
+    ])
+    if (!inst) { toast.error('Distributor not found'); navigate(`${basePath}/distributors-ledger`); return }
+    setInstitution(inst)
+    setAllotments(alts || [])
+    setPayments(pays || [])
+    setLoading(false)
+  }
+
+  const totals = useMemo(() => {
+    const totalGiven = allotments.filter(a => (a.qty || 0) > 0).reduce((s, a) => s + a.qty, 0)
+    const totalReturned = allotments.filter(a => (a.qty || 0) < 0).reduce((s, a) => s + Math.abs(a.qty), 0)
+    const totalOwed = allotments.reduce((s, a) => {
+      const mrp = a.unit_mrp || 0
+      const disc = a.discount_pct || 0
+      return s + +(mrp * (1 - disc / 100)).toFixed(2) * (a.qty || 0)
+    }, 0)
+    const totalReceived = payments.reduce((s, p) => s + Number(p.amount || 0), 0)
+    const outstanding = totalOwed - totalReceived
+    return { totalGiven, totalReturned, totalOwed, totalReceived, outstanding }
+  }, [allotments, payments])
+
+  const transactions = useMemo(() => {
+    const batchMap = {}
+    for (const a of allotments) {
+      const key = a.allotted_at
+      if (!batchMap[key]) batchMap[key] = { at: a.allotted_at, qty: 0, value: 0, is_reversal: a.is_reversal }
+      batchMap[key].qty += a.qty || 0
+      const mrp = a.unit_mrp || 0
+      const disc = a.discount_pct || 0
+      batchMap[key].value += +(mrp * (1 - disc / 100)).toFixed(2) * (a.qty || 0)
+    }
+    const batchTx = Object.values(batchMap).map(b => ({
+      type: b.is_reversal ? 'return' : 'issue',
+      at: b.at,
+      qty: Math.abs(b.qty),
+      value: b.value,
+    }))
+    const paymentTx = payments.map(p => ({
+      type: 'payment',
+      at: p.paid_at,
+      amount: Number(p.amount),
+      mode: p.mode,
+      notes: p.notes,
+      by: p.users?.name,
+    }))
+    return [...batchTx, ...paymentTx].sort((a, b) => new Date(b.at) - new Date(a.at))
+  }, [allotments, payments])
+
+  async function handleReceivePayment({ amount, date, mode, notes }) {
+    const { error } = await supabase.from('distributor_payments').insert({
+      institution_id: id,
+      amount,
+      paid_at: date,
+      mode,
+      notes,
+      received_by: profile?.id,
+    })
+    if (error) { toast.error('Failed to record payment'); return }
+    toast.success('Payment recorded')
+    logAction('DISTRIBUTOR_PAYMENT_RECEIVED', `${institution.name} — ₹${amount} via ${mode}`)
+    setPayModalOpen(false)
+    fetchAll()
+  }
+
+  if (loading || !institution) {
+    return (
+      <div className="p-4 md:p-6 space-y-4">
+        <div className="h-8 w-48 bg-[#1a1a2e] rounded animate-pulse" />
+        <div className="h-32 bg-[#1a1a2e] rounded-xl animate-pulse" />
+      </div>
+    )
+  }
+
+  const modeLabel = v => MODES.find(m => m.val === v)?.label || v
+
+  return (
+    <div className="p-4 md:p-6 space-y-5">
+      <div className="flex items-center gap-3">
+        <button onClick={() => navigate(`${basePath}/distributors-ledger`)}
+          className="text-[#9ca3af] hover:text-white p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0">
+          <ArrowLeft size={18} />
+        </button>
+        <div className="flex-1 min-w-0">
+          <h1 className="text-white text-xl font-bold truncate">{institution.name}</h1>
+          <div className="flex items-center gap-3 text-[#6b7280] text-xs mt-0.5">
+            {institution.location && <span className="flex items-center gap-1"><MapPin size={10} /> {institution.location}</span>}
+            {institution.phone && <span className="flex items-center gap-1"><Phone size={10} /> {institution.phone}</span>}
+          </div>
+        </div>
+        {ledgerAccess === 'edit' && (
+          <button onClick={() => setPayModalOpen(true)}
+            className="flex items-center gap-2 bg-[#bd0a0a] hover:bg-[#a00909] text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all flex-shrink-0">
+            <Plus size={16} /> Receive Payment
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4">
+          <p className="text-[#6b7280] text-[10px] uppercase tracking-wide">Books Given</p>
+          <p className="text-white text-xl font-bold mt-1">{totals.totalGiven}</p>
+        </div>
+        <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4">
+          <p className="text-[#6b7280] text-[10px] uppercase tracking-wide">Books Returned</p>
+          <p className="text-red-400 text-xl font-bold mt-1">{totals.totalReturned}</p>
+        </div>
+        <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4">
+          <p className="text-[#6b7280] text-[10px] uppercase tracking-wide">Money On Him</p>
+          <p className="text-[#f0a500] text-xl font-bold mt-1">₹{Math.round(totals.totalOwed).toLocaleString('en-IN')}</p>
+        </div>
+        <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4">
+          <p className="text-[#6b7280] text-[10px] uppercase tracking-wide">Received</p>
+          <p className="text-emerald-400 text-xl font-bold mt-1">₹{Math.round(totals.totalReceived).toLocaleString('en-IN')}</p>
+        </div>
+        <div className="bg-[#1a1a2e] border border-[#bd0a0a]/30 rounded-xl p-4">
+          <p className="text-[#6b7280] text-[10px] uppercase tracking-wide">Outstanding</p>
+          <p className={`text-xl font-bold mt-1 ${totals.outstanding > 0 ? 'text-[#bd0a0a]' : 'text-emerald-400'}`}>
+            ₹{Math.round(Math.abs(totals.outstanding)).toLocaleString('en-IN')}
+          </p>
+        </div>
+      </div>
+
+      <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#2a2a45]">
+          <h2 className="text-white font-semibold text-sm">Transaction History</h2>
+        </div>
+        {transactions.length === 0 ? (
+          <p className="text-[#6b7280] text-sm text-center py-10">No transactions yet</p>
+        ) : (
+          <div className="divide-y divide-[#2a2a45]">
+            {transactions.map((t, i) => (
+              <div key={i} className="flex items-center gap-3 px-5 py-3.5">
+                <div className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${
+                  t.type === 'payment' ? 'bg-emerald-500/10' : t.type === 'return' ? 'bg-red-500/10' : 'bg-[#bd0a0a]/10'
+                }`}>
+                  {t.type === 'payment' ? <Wallet size={16} className="text-emerald-400" />
+                    : t.type === 'return' ? <RotateCcw size={16} className="text-red-400" />
+                    : <Package size={16} className="text-[#bd0a0a]" />}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-white text-sm font-medium">
+                    {t.type === 'payment' ? 'Payment Received' : t.type === 'return' ? 'Books Returned' : 'Books Given'}
+                  </p>
+                  <p className="text-[#6b7280] text-xs mt-0.5">
+                    {format(new Date(t.at), 'dd MMM yyyy, hh:mm a')}
+                    {t.type === 'payment' && ` · ${modeLabel(t.mode)}${t.by ? ` · by ${t.by}` : ''}`}
+                    {t.type !== 'payment' && ` · ${t.qty} cop${t.qty === 1 ? 'y' : 'ies'}`}
+                  </p>
+                  {t.type === 'payment' && t.notes && <p className="text-[#4b5563] text-xs mt-0.5">{t.notes}</p>}
+                </div>
+                <p className={`text-sm font-bold flex-shrink-0 ${
+                  t.type === 'payment' ? 'text-emerald-400' : t.type === 'return' ? 'text-red-400' : 'text-[#f0a500]'
+                }`}>
+                  {t.type === 'payment' ? '+' : t.type === 'return' ? '−' : ''}₹{Math.round(Math.abs(t.type === 'payment' ? t.amount : t.value)).toLocaleString('en-IN')}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <ReceivePaymentModal open={payModalOpen} onClose={() => setPayModalOpen(false)} onSave={handleReceivePayment} institution={institution} />
+    </div>
+  )
+}

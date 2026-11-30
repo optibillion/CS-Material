@@ -14,6 +14,7 @@ export const useAuthStore = create(
       allotmentAccess: null,
       stockAccess: null,
       priceAccess: null,
+      ledgerAccess: null,
       websiteOrdersAccess: null,
       failedOrdersAccess: null,
       internalAccess: null,
@@ -62,6 +63,7 @@ export const useAuthStore = create(
           allotmentAccess: fullAccess ? 'edit' : (isViewAdmin ? 'view' : (safeProfile.can_allot || null)),
           stockAccess: fullAccess ? 'edit' : (isViewAdmin ? 'view' : (safeProfile.can_stock || null)),
           priceAccess: fullAccess ? 'edit' : (isViewAdmin ? 'view' : (safeProfile.can_price || null)),
+          ledgerAccess: fullAccess ? 'edit' : (isViewAdmin ? 'view' : (safeProfile.can_ledger || null)),
           // website_support exists only to view orders + handle failed-order follow-up
           websiteOrdersAccess: fullAccess || isViewAdmin || isWebsiteSupport || !!safeProfile.can_view_website_orders,
           failedOrdersAccess: fullAccess || isViewAdmin || isWebsiteSupport || !!safeProfile.can_view_failed_orders,
@@ -73,12 +75,12 @@ export const useAuthStore = create(
 
       logout: async () => {
         await supabase.auth.signOut()
-        set({ user: null, profile: null, isAdmin: false, isAccountant: false, isViewAdmin: false, isWebsiteSupport: false, allotmentAccess: null, stockAccess: null, priceAccess: null, loginAt: null })
+        set({ user: null, profile: null, isAdmin: false, isAccountant: false, isViewAdmin: false, isWebsiteSupport: false, allotmentAccess: null, stockAccess: null, priceAccess: null, ledgerAccess: null, loginAt: null })
       }
     }),
     {
       name: 'csmdis-auth',
-      partialize: (state) => ({ user: state.user, profile: state.profile, isAdmin: state.isAdmin, isAccountant: state.isAccountant, isViewAdmin: state.isViewAdmin, isWebsiteSupport: state.isWebsiteSupport, allotmentAccess: state.allotmentAccess, stockAccess: state.stockAccess, priceAccess: state.priceAccess, websiteOrdersAccess: state.websiteOrdersAccess, failedOrdersAccess: state.failedOrdersAccess, internalAccess: state.internalAccess, loginAt: state.loginAt })
+      partialize: (state) => ({ user: state.user, profile: state.profile, isAdmin: state.isAdmin, isAccountant: state.isAccountant, isViewAdmin: state.isViewAdmin, isWebsiteSupport: state.isWebsiteSupport, allotmentAccess: state.allotmentAccess, stockAccess: state.stockAccess, priceAccess: state.priceAccess, ledgerAccess: state.ledgerAccess, websiteOrdersAccess: state.websiteOrdersAccess, failedOrdersAccess: state.failedOrdersAccess, internalAccess: state.internalAccess, loginAt: state.loginAt })
     }
   )
 )
