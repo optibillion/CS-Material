@@ -94,6 +94,60 @@ function ReceivePaymentModal({ open, onClose, onSave, institution }) {
   )
 }
 
+function PdfRangeModal({ open, onClose, onConfirm, generating }) {
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+
+  useEffect(() => {
+    if (open) { setFrom(''); setTo('') }
+  }, [open])
+
+  if (!open) return null
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 px-4">
+      <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl w-full max-w-sm p-6">
+        <div className="flex items-start justify-between mb-5">
+          <div>
+            <h2 className="text-white font-semibold text-lg">Download Ledger PDF</h2>
+            <p className="text-[#6b7280] text-sm mt-0.5">Pick a time frame, or leave blank for all time</p>
+          </div>
+          <button onClick={onClose} className="text-[#6b7280] hover:text-white p-1 rounded-lg hover:bg-[#2a2a45] transition-all">
+            <X size={18} />
+          </button>
+        </div>
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-[#9ca3af] text-sm mb-1.5 block">From</label>
+              <input type="date" value={from} max={to || undefined} onChange={e => setFrom(e.target.value)}
+                className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg px-3 py-2.5 text-white text-sm focus:outline-none focus:border-[#bd0a0a]" />
+            </div>
+            <div>
+              <label className="text-[#9ca3af] text-sm mb-1.5 block">To</label>
+              <input type="date" value={to} min={from || undefined} onChange={e => setTo(e.target.value)}
+                className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg px-3 py-2.5 text-white text-sm focus:outline-none focus:border-[#bd0a0a]" />
+            </div>
+          </div>
+          {(from || to) && (
+            <button onClick={() => { setFrom(''); setTo('') }} className="text-xs text-[#9ca3af] hover:text-white underline">
+              Clear — use all time
+            </button>
+          )}
+        </div>
+        <div className="flex gap-3 mt-6">
+          <button onClick={onClose} className="flex-1 px-4 py-2.5 rounded-lg border border-[#2a2a45] text-[#9ca3af] hover:bg-[#2a2a45] text-sm transition-all">Cancel</button>
+          <button onClick={() => onConfirm({ from: from || null, to: to || null })} disabled={generating}
+            className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#bd0a0a] hover:bg-[#a00909] text-white font-semibold text-sm transition-all disabled:opacity-60">
+            {generating ? <Loader2 size={15} className="animate-spin" /> : <FileDown size={15} />}
+            {generating ? 'Preparing...' : 'Download'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function DistributorLedgerDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -108,6 +162,7 @@ export default function DistributorLedgerDetail() {
   const [payments, setPayments] = useState([])
   const [loading, setLoading] = useState(true)
   const [payModalOpen, setPayModalOpen] = useState(false)
+  const [pdfModalOpen, setPdfModalOpen] = useState(false)
   const [downloadingPdf, setDownloadingPdf] = useState(false)
 
   useEffect(() => { fetchAll() }, [id])
@@ -170,16 +225,39 @@ export default function DistributorLedgerDetail() {
     return [...batchTx, ...paymentTx].sort((a, b) => new Date(b.at) - new Date(a.at))
   }, [allotments, payments])
 
-  async function handleDownloadPdf() {
+  async function handleDownloadPdf({ from, to }) {
     if (downloadingPdf) return
     setDownloadingPdf(true)
     try {
+      // walk the full history chronologically so a "From" date still opens
+      // on the correct carried-forward balance, instead of resetting to 0
+      // and making the period's closing balance look wrong
+      const sortedAsc = transactions.slice().sort((a, b) => new Date(a.at) - new Date(b.at))
+      const fromDate = from ? new Date(`${from}T00:00:00`) : null
+      const toDate = to ? new Date(`${to}T23:59:59`) : null
+      let openingBalance = 0
+      const periodTx = []
+      for (const t of sortedAsc) {
+        const at = new Date(t.at)
+        if (fromDate && at < fromDate) {
+          openingBalance += t.type === 'payment' ? -t.amount : t.value
+          continue
+        }
+        if (toDate && at > toDate) continue
+        periodTx.push(t)
+      }
+      const periodLabel = !from && !to ? 'All Time'
+        : `${from ? format(new Date(`${from}T00:00:00`), 'dd MMM yyyy') : 'Start'} - ${to ? format(new Date(`${to}T00:00:00`), 'dd MMM yyyy') : 'Today'}`
+
       const blob = await generateLedgerPdfBlob({
         distributor_name: institution.name,
-        transactions,
+        transactions: periodTx,
+        opening_balance: openingBalance,
+        period_label: periodLabel,
         generated_at: new Date().toISOString(),
       })
       downloadLedgerPdf(blob, institution.name)
+      setPdfModalOpen(false)
     } catch {
       toast.error('Failed to generate ledger PDF')
     } finally {
@@ -228,10 +306,9 @@ export default function DistributorLedgerDetail() {
             {institution.phone && <span className="flex items-center gap-1"><Phone size={10} /> {institution.phone}</span>}
           </div>
         </div>
-        <button onClick={handleDownloadPdf} disabled={downloadingPdf}
-          className="flex items-center gap-2 bg-[#2a2a45] hover:bg-[#3a3a55] text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all flex-shrink-0 disabled:opacity-60">
-          {downloadingPdf ? <Loader2 size={16} className="animate-spin" /> : <FileDown size={16} />}
-          {downloadingPdf ? 'Preparing...' : 'Download PDF'}
+        <button onClick={() => setPdfModalOpen(true)}
+          className="flex items-center gap-2 bg-[#2a2a45] hover:bg-[#3a3a55] text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all flex-shrink-0">
+          <FileDown size={16} /> Download PDF
         </button>
         {ledgerAccess === 'edit' && (
           <button onClick={() => setPayModalOpen(true)}
@@ -306,6 +383,7 @@ export default function DistributorLedgerDetail() {
       </div>
 
       <ReceivePaymentModal open={payModalOpen} onClose={() => setPayModalOpen(false)} onSave={handleReceivePayment} institution={institution} />
+      <PdfRangeModal open={pdfModalOpen} onClose={() => setPdfModalOpen(false)} onConfirm={handleDownloadPdf} generating={downloadingPdf} />
     </div>
   )
 }

@@ -548,7 +548,7 @@ function fmtINR(n) {
 // instead of slicing through it, and gives true horizontal + vertical
 // grid lines for free.
 export async function generateLedgerPdfBlob(data) {
-  const { distributor_name, transactions, generated_at } = data
+  const { distributor_name, transactions, generated_at, opening_balance = 0, period_label } = data
   const [{ jsPDF }, autoTableModule] = await Promise.all([
     import('jspdf'),
     import('jspdf-autotable'),
@@ -583,30 +583,40 @@ export async function generateLedgerPdfBlob(data) {
   doc.setFontSize(8.5)
   doc.setTextColor(130, 130, 130)
   doc.text(`Generated: ${format(new Date(generated_at || new Date()), 'dd MMM yyyy, hh:mm a')}`, 14, 34.5)
+  const showPeriod = !!period_label && period_label !== 'All Time'
+  if (period_label) {
+    doc.text(`Period: ${period_label}`, 14, 39.5)
+  }
 
   const sortedAsc = transactions.slice().sort((a, b) => new Date(a.at) - new Date(b.at))
-  let balance = 0
+  let balance = opening_balance || 0
   const rowTypes = []
-  const body = sortedAsc.map(t => {
+  const body = []
+  if (showPeriod) {
+    rowTypes.push('opening')
+    body.push(['-', 'Opening Balance', 'Brought Forward', '-', '-', fmtINR(Math.abs(balance))])
+  }
+  for (const t of sortedAsc) {
     balance += t.type === 'payment' ? -t.amount : t.value
     rowTypes.push(t.type)
     const dateStr = format(new Date(t.at), 'dd.MM.yyyy')
     if (t.type === 'payment') {
-      return [dateStr, 'Payment', 'Cash A/c', fmtINR(t.amount), '-', fmtINR(Math.abs(balance))]
+      body.push([dateStr, 'Payment', 'Cash A/c', fmtINR(t.amount), '-', fmtINR(Math.abs(balance))])
+      continue
     }
     const isReturn = t.type === 'return'
-    return [
+    body.push([
       dateStr,
       isReturn ? 'Credit Note' : 'Purchase Invoice',
       isReturn ? 'Local Purchase Return' : 'Local Purchase',
       isReturn ? fmtINR(Math.abs(t.value)) : '-',
       isReturn ? '-' : fmtINR(t.value),
       fmtINR(Math.abs(balance)),
-    ]
-  })
+    ])
+  }
 
   autoTable(doc, {
-    startY: 39,
+    startY: period_label ? 44 : 39,
     head: [['(A) Date', '(B) Voucher Type', '(C) Particulars', '(D) To Pay (Dr)', '(E) To Receive (Cr)', '(F) Balance']],
     body: body.length ? body : [['-', '-', 'No transactions yet', '-', '-', fmtINR(0)]],
     theme: 'grid',
@@ -623,7 +633,10 @@ export async function generateLedgerPdfBlob(data) {
     didParseCell(d) {
       if (d.section !== 'body') return
       const type = rowTypes[d.row.index]
-      if (type === 'payment') {
+      if (type === 'opening') {
+        d.cell.styles.fillColor = [240, 240, 240]
+        d.cell.styles.fontStyle = 'bolditalic'
+      } else if (type === 'payment') {
         d.cell.styles.fillColor = [235, 250, 240]
         d.cell.styles.textColor = GREEN
         d.cell.styles.fontStyle = 'bold'
