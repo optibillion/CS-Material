@@ -536,39 +536,107 @@ export function saveGrandBillFile(blob, distributorName) {
   downloadBlob(blob, filename)
 }
 
-function ledgerRowHTML(t, balance) {
-  const dateStr = format(new Date(t.at), 'dd.MM.yyyy')
-  if (t.type === 'payment') {
-    return `<tr style="background:#f0fdf4;border-bottom:1px solid #e5f7ea">
-      <td style="padding:8px 6px;font-size:11px;color:#1a1a1a">${dateStr}</td>
-      <td style="padding:8px 6px;font-size:11px;font-weight:700;color:#16a34a">Payment</td>
-      <td style="padding:8px 6px;font-size:11px;font-weight:700;color:#16a34a">Cash A/c</td>
-      <td style="padding:8px 6px;text-align:right;font-size:11px;font-weight:700;color:#16a34a">${fmt(t.amount)}</td>
-      <td style="padding:8px 6px;text-align:right;font-size:11px;color:#ccc">—</td>
-      <td style="padding:8px 6px;text-align:right;font-size:11px;font-weight:700;color:#1a1a1a">${fmt(Math.abs(balance))}</td>
-    </tr>`
-  }
-  const isReturn = t.type === 'return'
-  return `<tr style="border-bottom:1px solid #f0f0f0">
-    <td style="padding:8px 6px;font-size:11px;color:#1a1a1a">${dateStr}</td>
-    <td style="padding:8px 6px;font-size:11px;color:#1a1a1a">${isReturn ? 'Credit Note' : 'Purchase Invoice'}</td>
-    <td style="padding:8px 6px;font-size:11px;color:#1a1a1a">${isReturn ? 'Local Purchase Return' : 'Local Purchase'}</td>
-    <td style="padding:8px 6px;text-align:right;font-size:11px;font-weight:700;color:${isReturn ? '#dc2626' : '#ccc'}">${isReturn ? fmt(Math.abs(t.value)) : '—'}</td>
-    <td style="padding:8px 6px;text-align:right;font-size:11px;font-weight:700;color:${isReturn ? '#ccc' : '#bd0a0a'}">${isReturn ? '—' : fmt(t.value)}</td>
-    <td style="padding:8px 6px;text-align:right;font-size:11px;font-weight:700;color:#1a1a1a">${fmt(Math.abs(balance))}</td>
-  </tr>`
+function fmtINR(n) {
+  return (Math.round((n || 0) * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-function buildLedgerHTML(data) {
-  const { distributor_name, distributor_location, distributor_phone, transactions, generated_at } = data
-  const date = format(new Date(generated_at || new Date()), 'dd MMM yyyy, hh:mm a')
+// Built with jsPDF + autoTable directly (vector text/lines), not the
+// html2canvas raster pipeline every other document here uses — a rasterized
+// page is sliced into fixed-height chunks with no idea where a table row
+// ends, which is exactly what was cutting rows in half across a page break.
+// autoTable lays out real rows and moves a whole row to the next page
+// instead of slicing through it, and gives true horizontal + vertical
+// grid lines for free.
+export async function generateLedgerPdfBlob(data) {
+  const { distributor_name, transactions, generated_at } = data
+  const [{ jsPDF }, autoTableModule] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ])
+  const autoTable = autoTableModule.default
+
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' })
+  const pageWidth = doc.internal.pageSize.getWidth()
+  const BRAND = [189, 10, 10]
+  const GREEN = [22, 163, 74]
+  const RED = [220, 38, 38]
+  const DARK = [26, 26, 26]
+
+  function drawHeader() {
+    doc.setFillColor(...BRAND)
+    doc.rect(0, 0, pageWidth, 20, 'F')
+    doc.setTextColor(255, 255, 255)
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(15)
+    doc.text('Champion Square Notes', pageWidth / 2, 9, { align: 'center' })
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(8.5)
+    doc.text('LEDGER STATEMENT', pageWidth / 2, 15.5, { align: 'center' })
+  }
+
+  drawHeader()
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(10.5)
+  doc.setTextColor(...DARK)
+  doc.text(`Distributor: ${distributor_name}`, 14, 29)
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(8.5)
+  doc.setTextColor(130, 130, 130)
+  doc.text(`Generated: ${format(new Date(generated_at || new Date()), 'dd MMM yyyy, hh:mm a')}`, 14, 34.5)
 
   const sortedAsc = transactions.slice().sort((a, b) => new Date(a.at) - new Date(b.at))
   let balance = 0
-  const rows = sortedAsc.map(t => {
+  const rowTypes = []
+  const body = sortedAsc.map(t => {
     balance += t.type === 'payment' ? -t.amount : t.value
-    return ledgerRowHTML(t, balance)
-  }).join('')
+    rowTypes.push(t.type)
+    const dateStr = format(new Date(t.at), 'dd.MM.yyyy')
+    if (t.type === 'payment') {
+      return [dateStr, 'Payment', 'Cash A/c', fmtINR(t.amount), '-', fmtINR(Math.abs(balance))]
+    }
+    const isReturn = t.type === 'return'
+    return [
+      dateStr,
+      isReturn ? 'Credit Note' : 'Purchase Invoice',
+      isReturn ? 'Local Purchase Return' : 'Local Purchase',
+      isReturn ? fmtINR(Math.abs(t.value)) : '-',
+      isReturn ? '-' : fmtINR(t.value),
+      fmtINR(Math.abs(balance)),
+    ]
+  })
+
+  autoTable(doc, {
+    startY: 39,
+    head: [['(A) Date', '(B) Voucher Type', '(C) Particulars', '(D) To Pay (Dr)', '(E) To Receive (Cr)', '(F) Balance']],
+    body: body.length ? body : [['-', '-', 'No transactions yet', '-', '-', fmtINR(0)]],
+    theme: 'grid',
+    margin: { left: 14, right: 14, top: 22, bottom: 16 },
+    styles: { font: 'helvetica', fontSize: 8, cellPadding: 2.4, lineColor: [60, 60, 60], lineWidth: 0.15, textColor: DARK, overflow: 'linebreak' },
+    headStyles: { fillColor: DARK, textColor: 255, fontStyle: 'bold', fontSize: 7.5, halign: 'left' },
+    columnStyles: {
+      0: { cellWidth: 22 },
+      1: { cellWidth: 28 },
+      3: { halign: 'right', cellWidth: 28 },
+      4: { halign: 'right', cellWidth: 30 },
+      5: { halign: 'right', cellWidth: 28, fontStyle: 'bold' },
+    },
+    didParseCell(d) {
+      if (d.section !== 'body') return
+      const type = rowTypes[d.row.index]
+      if (type === 'payment') {
+        d.cell.styles.fillColor = [235, 250, 240]
+        d.cell.styles.textColor = GREEN
+        d.cell.styles.fontStyle = 'bold'
+      } else if (type === 'return' && d.column.index === 3) {
+        d.cell.styles.textColor = RED
+        d.cell.styles.fontStyle = 'bold'
+      } else if (type === 'issue' && d.column.index === 4) {
+        d.cell.styles.textColor = BRAND
+        d.cell.styles.fontStyle = 'bold'
+      }
+    },
+    didDrawPage: drawHeader,
+  })
 
   const totalBooksGiven = sortedAsc.filter(t => t.type === 'issue').reduce((s, t) => s + t.qty, 0)
   const totalBooksReturned = sortedAsc.filter(t => t.type === 'return').reduce((s, t) => s + t.qty, 0)
@@ -576,59 +644,32 @@ function buildLedgerHTML(data) {
   const totalReceived = sortedAsc.filter(t => t.type === 'payment').reduce((s, t) => s + t.amount, 0)
   const outstanding = balance
 
-  const summaryCard = (label, value, color) => `
-    <div style="flex:1;background:#f7f7f7;border-radius:8px;padding:12px;text-align:center">
-      <div style="font-size:18px;font-weight:800;color:${color}">${value}</div>
-      <div style="font-size:9px;color:#888;text-transform:uppercase;letter-spacing:0.5px;margin-top:2px">${label}</div>
-    </div>`
+  let y = doc.lastAutoTable.finalY + 10
+  if (y > 260) { doc.addPage(); drawHeader(); y = 30 }
 
-  const body = `
-  <div style="padding:36px 48px 0;flex:1">
-    <table style="width:100%;border-collapse:collapse;margin-bottom:0">
-      <tr><td style="padding:6px 0;color:#999;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;width:120px;vertical-align:top">Generated</td>
-          <td style="padding:6px 0;font-size:13px;font-weight:600;color:#1a1a1a">${date}</td></tr>
-      <tr><td style="padding:6px 0;color:#999;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;vertical-align:top">Distributor</td>
-          <td style="padding:6px 0;font-size:13px;font-weight:600;color:#1a1a1a">${distributor_name}</td></tr>
-      ${distributor_location ? `<tr><td style="padding:6px 0;color:#999;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;vertical-align:top">Location</td>
-          <td style="padding:6px 0;font-size:13px;font-weight:600;color:#1a1a1a">${distributor_location}</td></tr>` : ''}
-      ${distributor_phone ? `<tr><td style="padding:6px 0;color:#999;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;vertical-align:top">Phone</td>
-          <td style="padding:6px 0;font-size:13px;font-weight:600;color:#1a1a1a">${distributor_phone}</td></tr>` : ''}
-    </table>
-    ${RULER}
-    <div style="font-size:13px;font-weight:800;text-align:center;color:#1a1a1a;margin-bottom:10px">New Invoice</div>
-    <table style="width:100%;border-collapse:collapse">
-      <thead>
-        <tr style="border-bottom:2px solid #1a1a1a">
-          <th style="padding:6px;text-align:left;font-size:9px;color:#888;text-transform:uppercase">(A) Date</th>
-          <th style="padding:6px;text-align:left;font-size:9px;color:#888;text-transform:uppercase">(B) Voucher Type</th>
-          <th style="padding:6px;text-align:left;font-size:9px;color:#888;text-transform:uppercase">(C) Particulars</th>
-          <th style="padding:6px;text-align:right;font-size:9px;color:#888;text-transform:uppercase">(D) To Pay (Dr)</th>
-          <th style="padding:6px;text-align:right;font-size:9px;color:#888;text-transform:uppercase">(E) To Receive (Cr)</th>
-          <th style="padding:6px;text-align:right;font-size:9px;color:#888;text-transform:uppercase">(F) Balance</th>
-        </tr>
-      </thead>
-      <tbody>${rows || `<tr><td colspan="6" style="padding:20px;text-align:center;font-size:11px;color:#aaa">No transactions yet</td></tr>`}</tbody>
-    </table>
-    <div style="border-top:2px solid #1a1a1a;margin-top:16px"></div>
-    <div style="display:flex;gap:10px;margin:16px 0 4px">
-      ${summaryCard('Total Books', totalBooks, '#1a1a1a')}
-      ${summaryCard('Total Received', `₹${fmt(totalReceived)}`, '#16a34a')}
-      ${summaryCard('Total Outstanding', `₹${fmt(Math.abs(outstanding))}`, '#bd0a0a')}
-    </div>
-    <div style="border-top:2px solid #1a1a1a"></div>
-  </div>
-  <div style="padding:28px 48px 36px;text-align:center">
-    ${RULER}
-    <div style="font-size:15px;font-weight:700;color:#1a1a1a;margin-bottom:6px">Champion Square Notes</div>
-    <div style="font-size:10px;color:#aaa;margin-bottom:6px">For queries, contact Champion Square.</div>
-    <div style="font-size:10px;font-weight:700;color:#bd0a0a;letter-spacing:1px">Excellence · Experience · Trust</div>
-  </div>`
+  const gap = 6
+  const cardW = (pageWidth - 28 - gap * 2) / 3
+  const cards = [
+    { label: 'TOTAL BOOKS', value: String(totalBooks), color: DARK },
+    { label: 'TOTAL RECEIVED', value: `Rs ${fmtINR(totalReceived)}`, color: GREEN },
+    { label: 'TOTAL OUTSTANDING', value: `Rs ${fmtINR(Math.abs(outstanding))}`, color: BRAND },
+  ]
+  cards.forEach((c, i) => {
+    const x = 14 + i * (cardW + gap)
+    doc.setDrawColor(210, 210, 210)
+    doc.setFillColor(247, 247, 247)
+    doc.roundedRect(x, y, cardW, 22, 2, 2, 'FD')
+    doc.setTextColor(...c.color)
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(12.5)
+    doc.text(c.value, x + cardW / 2, y + 11, { align: 'center' })
+    doc.setFontSize(7)
+    doc.setTextColor(130, 130, 130)
+    doc.setFont('helvetica', 'normal')
+    doc.text(c.label, x + cardW / 2, y + 17, { align: 'center' })
+  })
 
-  return pageShell('Distributor Ledger — Champion Square', 'LEDGER STATEMENT', body)
-}
-
-export async function generateLedgerPdfBlob(data) {
-  return generatePDFFromHTML(buildLedgerHTML(data))
+  return doc.output('blob')
 }
 
 export function downloadLedgerPdf(blob, distributorName) {

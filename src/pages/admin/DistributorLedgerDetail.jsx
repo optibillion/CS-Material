@@ -176,8 +176,6 @@ export default function DistributorLedgerDetail() {
     try {
       const blob = await generateLedgerPdfBlob({
         distributor_name: institution.name,
-        distributor_location: institution.location,
-        distributor_phone: institution.phone,
         transactions,
         generated_at: new Date().toISOString(),
       })
