@@ -116,7 +116,7 @@ export default function DistributorLedgerDetail() {
     setLoading(true)
     const [{ data: inst }, { data: alts }, { data: pays }] = await Promise.all([
       supabase.from('institutions').select('*').eq('id', id).single(),
-      supabase.from('allotments').select('qty, unit_mrp, discount_pct, allotted_at, is_reversal').eq('institution_id', id).order('allotted_at', { ascending: false }),
+      supabase.from('allotments').select('qty, unit_mrp, discount_pct, allotted_at, is_reversal, books(mrp)').eq('institution_id', id).order('allotted_at', { ascending: false }),
       supabase.from('distributor_payments').select('*, users(name)').eq('institution_id', id).order('paid_at', { ascending: false }),
     ])
     if (!inst) { toast.error('Distributor not found'); navigate(`${basePath}/distributors-ledger`); return }
@@ -130,7 +130,7 @@ export default function DistributorLedgerDetail() {
     const totalGiven = allotments.filter(a => (a.qty || 0) > 0).reduce((s, a) => s + a.qty, 0)
     const totalReturned = allotments.filter(a => (a.qty || 0) < 0).reduce((s, a) => s + Math.abs(a.qty), 0)
     const totalOwed = allotments.reduce((s, a) => {
-      const mrp = a.unit_mrp || 0
+      const mrp = a.unit_mrp ?? a.books?.mrp ?? 0
       const disc = a.discount_pct || 0
       return s + +(mrp * (1 - disc / 100)).toFixed(2) * (a.qty || 0)
     }, 0)
@@ -142,10 +142,14 @@ export default function DistributorLedgerDetail() {
   const transactions = useMemo(() => {
     const batchMap = {}
     for (const a of allotments) {
-      const key = a.allotted_at
+      // grouped the same way InstitutionDetail batches allotments — by the
+      // first 19 chars of allotted_at — so a batch always nets to exactly
+      // one ledger line here, matching what the Distributor Detail page
+      // shows as a single dispatch/take-back action
+      const key = a.allotted_at.substring(0, 19)
       if (!batchMap[key]) batchMap[key] = { at: a.allotted_at, qty: 0, value: 0, is_reversal: a.is_reversal }
       batchMap[key].qty += a.qty || 0
-      const mrp = a.unit_mrp || 0
+      const mrp = a.unit_mrp ?? a.books?.mrp ?? 0
       const disc = a.discount_pct || 0
       batchMap[key].value += +(mrp * (1 - disc / 100)).toFixed(2) * (a.qty || 0)
     }

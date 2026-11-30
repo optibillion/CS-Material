@@ -8,7 +8,7 @@ function computeTotals(inst) {
   const totalGiven = alts.filter(a => (a.qty || 0) > 0).reduce((s, a) => s + a.qty, 0)
   const totalReturned = alts.filter(a => (a.qty || 0) < 0).reduce((s, a) => s + Math.abs(a.qty), 0)
   const totalOwed = alts.reduce((s, a) => {
-    const mrp = a.unit_mrp || 0
+    const mrp = a.unit_mrp ?? a.books?.mrp ?? 0
     const disc = a.discount_pct || 0
     return s + +(mrp * (1 - disc / 100)).toFixed(2) * (a.qty || 0)
   }, 0)
@@ -33,7 +33,7 @@ export default function DistributorsLedger() {
     setLoading(true)
     const { data } = await supabase
       .from('institutions')
-      .select('*, allotments(qty, unit_mrp, discount_pct), distributor_payments(amount)')
+      .select('*, allotments(qty, unit_mrp, discount_pct, books(mrp)), distributor_payments(amount)')
       .order('created_at', { ascending: false })
     setInstitutions(data || [])
     setLoading(false)
