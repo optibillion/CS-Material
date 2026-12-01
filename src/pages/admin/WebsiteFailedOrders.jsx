@@ -192,10 +192,20 @@ export default function WebsiteFailedOrders() {
 
   async function fetchLeads() {
     setLoading(true)
-    const { data } = await supabase.from('website_failed_orders')
+    let { data, error } = await supabase.from('website_failed_orders')
       .select('*, status_updated_by_user:users!website_failed_orders_status_updated_by_fkey(name), remark_updated_by_user:users!website_failed_orders_remark_updated_by_fkey(name)')
       .order('attempt_date', { ascending: false })
       .limit(1000)
+    if (error) {
+      // falls back to the plain query if add_website_failed_orders_attribution.sql
+      // hasn't been run yet — the named FK hints above 400 the whole request
+      // otherwise, which would silently hide every lead instead of just the names
+      console.warn('Attribution join failed, falling back to plain query:', error.message)
+      ;({ data } = await supabase.from('website_failed_orders')
+        .select('*')
+        .order('attempt_date', { ascending: false })
+        .limit(1000))
+    }
     setLeads(data || [])
     setLoading(false)
   }
