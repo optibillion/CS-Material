@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
-import { ArrowLeft, MapPin, Phone, Plus, X, Package, RotateCcw, Wallet, IndianRupee, FileDown, Loader2, Pencil } from 'lucide-react'
+import { ArrowLeft, MapPin, Phone, Plus, X, Package, RotateCcw, Wallet, IndianRupee, FileDown, Loader2, Pencil, History } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
 import { logAction } from '../../lib/audit'
@@ -102,6 +102,89 @@ function ReceivePaymentModal({ open, onClose, onSave, institution, initial }) {
   )
 }
 
+function ManualEntryModal({ open, onClose, onSave, institution }) {
+  const today = new Date().toISOString().slice(0, 10)
+  const [entryType, setEntryType] = useState('given')
+  const [date, setDate] = useState(today)
+  const [amount, setAmount] = useState('')
+  const [notes, setNotes] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (open) { setEntryType('given'); setDate(today); setAmount(''); setNotes('') }
+  }, [open])
+
+  if (!open) return null
+
+  async function handleSave() {
+    const amt = parseFloat(amount)
+    if (!amt || amt <= 0) { toast.error('Enter a valid amount'); return }
+    if (!date) { toast.error('Pick a date'); return }
+    setSaving(true)
+    await onSave({ entryType, date, amount: amt, notes: notes.trim() || null })
+    setSaving(false)
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 px-4">
+      <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl w-full max-w-md p-6">
+        <div className="flex items-start justify-between mb-5">
+          <div>
+            <h2 className="text-white font-semibold text-lg">Manual Entry</h2>
+            <p className="text-[#6b7280] text-sm mt-0.5">Backfill pre-system history for {institution?.name}</p>
+          </div>
+          <button onClick={onClose} className="text-[#6b7280] hover:text-white p-1 rounded-lg hover:bg-[#2a2a45] transition-all">
+            <X size={18} />
+          </button>
+        </div>
+        <div className="space-y-4">
+          <div>
+            <label className="text-[#9ca3af] text-sm mb-1.5 block">Type *</label>
+            <div className="flex gap-2">
+              <button onClick={() => setEntryType('given')}
+                className={`flex-1 text-sm px-3 py-2 rounded-lg border font-medium transition-all ${entryType === 'given' ? 'bg-[#bd0a0a] border-[#bd0a0a] text-white' : 'bg-[#12121f] border-[#2a2a45] text-[#9ca3af] hover:text-white'}`}>
+                Given (Invoice)
+              </button>
+              <button onClick={() => setEntryType('received')}
+                className={`flex-1 text-sm px-3 py-2 rounded-lg border font-medium transition-all ${entryType === 'received' ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-[#12121f] border-[#2a2a45] text-[#9ca3af] hover:text-white'}`}>
+                Received (Payment)
+              </button>
+            </div>
+            <p className="text-[#4b5563] text-xs mt-1.5">
+              {entryType === 'given' ? 'Posts as Purchase Invoice · Local Purchase — adds to balance' : 'Posts as Payment · Cash A/c — reduces balance'}
+            </p>
+          </div>
+          <div>
+            <label className="text-[#9ca3af] text-sm mb-1.5 block">Date *</label>
+            <input type="date" value={date} onChange={e => setDate(e.target.value)} max={today}
+              className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg px-3 py-2.5 text-white text-sm focus:outline-none focus:border-[#bd0a0a]" />
+          </div>
+          <div>
+            <label className="text-[#9ca3af] text-sm mb-1.5 block">Amount *</label>
+            <div className="relative">
+              <IndianRupee size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#6b7280]" />
+              <input type="number" min="0" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00"
+                className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg pl-8 pr-3 py-2.5 text-white text-sm focus:outline-none focus:border-[#bd0a0a] placeholder-[#4b5563]" />
+            </div>
+          </div>
+          <div>
+            <label className="text-[#9ca3af] text-sm mb-1.5 block">Notes</label>
+            <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={2} placeholder="Optional"
+              className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg px-3 py-2.5 text-white text-sm focus:outline-none focus:border-[#bd0a0a] resize-none placeholder-[#4b5563]" />
+          </div>
+        </div>
+        <div className="flex gap-3 mt-6">
+          <button onClick={onClose} className="flex-1 px-4 py-2.5 rounded-lg border border-[#2a2a45] text-[#9ca3af] hover:bg-[#2a2a45] text-sm transition-all">Cancel</button>
+          <button onClick={handleSave} disabled={saving}
+            className="flex-1 px-4 py-2.5 rounded-lg bg-[#bd0a0a] hover:bg-[#a00909] text-white font-semibold text-sm transition-all disabled:opacity-60">
+            {saving ? 'Saving...' : 'Add Entry'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function PdfRangeModal({ open, onClose, onConfirm, generating }) {
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
@@ -168,8 +251,10 @@ export default function DistributorLedgerDetail() {
   const [institution, setInstitution] = useState(null)
   const [allotments, setAllotments] = useState([])
   const [payments, setPayments] = useState([])
+  const [manualEntries, setManualEntries] = useState([])
   const [loading, setLoading] = useState(true)
   const [paymentModal, setPaymentModal] = useState(null) // null closed, {} new, {...tx} editing
+  const [manualModalOpen, setManualModalOpen] = useState(false)
   const [pdfModalOpen, setPdfModalOpen] = useState(false)
   const [downloadingPdf, setDownloadingPdf] = useState(false)
 
@@ -177,30 +262,35 @@ export default function DistributorLedgerDetail() {
 
   async function fetchAll() {
     setLoading(true)
-    const [{ data: inst }, { data: alts }, { data: pays }] = await Promise.all([
+    const [{ data: inst }, { data: alts }, { data: pays }, { data: manual }] = await Promise.all([
       supabase.from('institutions').select('*').eq('id', id).single(),
       supabase.from('allotments').select('qty, unit_mrp, discount_pct, allotted_at, is_reversal, books(mrp)').eq('institution_id', id).order('allotted_at', { ascending: false }),
       supabase.from('distributor_payments').select('*, users(name)').eq('institution_id', id).order('paid_at', { ascending: false }),
+      supabase.from('distributor_manual_entries').select('*').eq('institution_id', id).order('entry_date', { ascending: false }),
     ])
     if (!inst) { toast.error('Distributor not found'); navigate(`${basePath}/distributors-ledger`); return }
     setInstitution(inst)
     setAllotments(alts || [])
     setPayments(pays || [])
+    setManualEntries(manual || [])
     setLoading(false)
   }
 
   const totals = useMemo(() => {
     const totalGiven = allotments.filter(a => (a.qty || 0) > 0).reduce((s, a) => s + a.qty, 0)
     const totalReturned = allotments.filter(a => (a.qty || 0) < 0).reduce((s, a) => s + Math.abs(a.qty), 0)
-    const totalOwed = allotments.reduce((s, a) => {
+    const autoOwed = allotments.reduce((s, a) => {
       const mrp = a.unit_mrp ?? a.books?.mrp ?? 0
       const disc = a.discount_pct || 0
       return s + +(mrp * (1 - disc / 100)).toFixed(2) * (a.qty || 0)
     }, 0)
-    const totalReceived = payments.reduce((s, p) => s + Number(p.amount || 0), 0)
+    const manualGiven = manualEntries.filter(m => m.entry_type === 'given').reduce((s, m) => s + Number(m.amount || 0), 0)
+    const manualReceived = manualEntries.filter(m => m.entry_type === 'received').reduce((s, m) => s + Number(m.amount || 0), 0)
+    const totalOwed = autoOwed + manualGiven
+    const totalReceived = payments.reduce((s, p) => s + Number(p.amount || 0), 0) + manualReceived
     const outstanding = totalOwed - totalReceived
     return { totalGiven, totalReturned, totalOwed, totalReceived, outstanding }
-  }, [allotments, payments])
+  }, [allotments, payments, manualEntries])
 
   const transactions = useMemo(() => {
     const batchMap = {}
@@ -231,8 +321,19 @@ export default function DistributorLedgerDetail() {
       notes: p.notes,
       by: p.users?.name,
     }))
-    return [...batchTx, ...paymentTx].sort((a, b) => new Date(b.at) - new Date(a.at))
-  }, [allotments, payments])
+    // pre-system backfill — no book/qty detail, just a flat amount that
+    // behaves like a Purchase Invoice (given) or Payment (received)
+    const manualTx = manualEntries.map(m => ({
+      type: m.entry_type === 'given' ? 'manual-given' : 'manual-received',
+      id: m.id,
+      at: m.entry_date,
+      amount: Number(m.amount),
+      value: m.entry_type === 'given' ? Number(m.amount) : -Number(m.amount),
+      notes: m.notes,
+      isManual: true,
+    }))
+    return [...batchTx, ...paymentTx, ...manualTx].sort((a, b) => new Date(b.at) - new Date(a.at))
+  }, [allotments, payments, manualEntries])
 
   async function handleDownloadPdf({ from, to }) {
     if (downloadingPdf) return
@@ -299,6 +400,22 @@ export default function DistributorLedgerDetail() {
     fetchAll()
   }
 
+  async function handleAddManualEntry({ entryType, date, amount, notes }) {
+    const { error } = await supabase.from('distributor_manual_entries').insert({
+      institution_id: id,
+      entry_type: entryType,
+      entry_date: date,
+      amount,
+      notes,
+      created_by: profile?.id,
+    })
+    if (error) { toast.error('Failed to add manual entry — has add_distributor_manual_entries.sql been run in Supabase?'); return }
+    toast.success('Manual entry added')
+    logAction('DISTRIBUTOR_MANUAL_ENTRY_ADDED', `${institution.name} — ${entryType} ₹${amount} (manual)`)
+    setManualModalOpen(false)
+    fetchAll()
+  }
+
   if (loading || !institution) {
     return (
       <div className="p-4 md:p-6 space-y-4">
@@ -328,6 +445,12 @@ export default function DistributorLedgerDetail() {
           className="flex items-center gap-2 bg-[#2a2a45] hover:bg-[#3a3a55] text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all flex-shrink-0">
           <FileDown size={16} /> Download PDF
         </button>
+        {ledgerAccess === 'edit' && (
+          <button onClick={() => setManualModalOpen(true)}
+            className="flex items-center gap-2 bg-[#2a2a45] hover:bg-[#3a3a55] text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all flex-shrink-0">
+            <History size={16} /> Manual Entry
+          </button>
+        )}
         {ledgerAccess === 'edit' && (
           <button onClick={() => setPaymentModal({})}
             className="flex items-center gap-2 bg-[#bd0a0a] hover:bg-[#a00909] text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all flex-shrink-0">
@@ -369,39 +492,48 @@ export default function DistributorLedgerDetail() {
           <p className="text-[#6b7280] text-sm text-center py-10">No transactions yet</p>
         ) : (
           <div className="divide-y divide-[#2a2a45]">
-            {transactions.map((t, i) => (
-              <div key={i} className="flex items-center gap-3 px-5 py-3.5">
-                <div className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${
-                  t.type === 'payment' ? 'bg-emerald-500/10' : t.type === 'return' ? 'bg-red-500/10' : 'bg-[#bd0a0a]/10'
-                }`}>
-                  {t.type === 'payment' ? <Wallet size={16} className="text-emerald-400" />
-                    : t.type === 'return' ? <RotateCcw size={16} className="text-red-400" />
-                    : <Package size={16} className="text-[#bd0a0a]" />}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-white text-sm font-medium">
-                    {t.type === 'payment' ? 'Payment Received' : t.type === 'return' ? 'Books Returned' : 'Books Given'}
+            {transactions.map((t, i) => {
+              const isPaymentLike = t.type === 'payment' || t.type === 'manual-received'
+              const isReturn = t.type === 'return'
+              const label = isPaymentLike ? 'Payment Received' : isReturn ? 'Books Returned' : 'Books Given'
+              const amountVal = isPaymentLike ? t.amount : t.value
+              return (
+                <div key={i} className={`flex items-center gap-3 px-5 py-3.5 ${t.isManual ? 'bg-indigo-500/[0.03]' : ''}`}>
+                  <div className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${
+                    isPaymentLike ? 'bg-emerald-500/10' : isReturn ? 'bg-red-500/10' : 'bg-[#bd0a0a]/10'
+                  }`}>
+                    {isPaymentLike ? <Wallet size={16} className="text-emerald-400" />
+                      : isReturn ? <RotateCcw size={16} className="text-red-400" />
+                      : <Package size={16} className="text-[#bd0a0a]" />}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-white text-sm font-medium flex items-center gap-1.5 flex-wrap">
+                      {label}
+                      {t.isManual && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 font-bold tracking-wide">MANUAL</span>
+                      )}
+                    </p>
+                    <p className="text-[#6b7280] text-xs mt-0.5">
+                      {format(new Date(t.at), 'dd MMM yyyy, hh:mm a')}
+                      {t.type === 'payment' && ` · ${modeLabel(t.mode)}${t.by ? ` · by ${t.by}` : ''}`}
+                      {!isPaymentLike && !t.isManual && ` · ${t.qty} cop${t.qty === 1 ? 'y' : 'ies'}`}
+                    </p>
+                    {t.notes && <p className="text-[#4b5563] text-xs mt-0.5">{t.notes}</p>}
+                  </div>
+                  <p className={`text-sm font-bold flex-shrink-0 ${
+                    isPaymentLike ? 'text-emerald-400' : isReturn ? 'text-red-400' : 'text-[#f0a500]'
+                  }`}>
+                    {isPaymentLike ? '+' : isReturn ? '−' : ''}₹{Math.round(Math.abs(amountVal)).toLocaleString('en-IN')}
                   </p>
-                  <p className="text-[#6b7280] text-xs mt-0.5">
-                    {format(new Date(t.at), 'dd MMM yyyy, hh:mm a')}
-                    {t.type === 'payment' && ` · ${modeLabel(t.mode)}${t.by ? ` · by ${t.by}` : ''}`}
-                    {t.type !== 'payment' && ` · ${t.qty} cop${t.qty === 1 ? 'y' : 'ies'}`}
-                  </p>
-                  {t.type === 'payment' && t.notes && <p className="text-[#4b5563] text-xs mt-0.5">{t.notes}</p>}
+                  {t.type === 'payment' && isAdmin && (
+                    <button onClick={() => setPaymentModal(t)}
+                      className="text-[#4b5563] hover:text-white p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0" title="Edit payment">
+                      <Pencil size={13} />
+                    </button>
+                  )}
                 </div>
-                <p className={`text-sm font-bold flex-shrink-0 ${
-                  t.type === 'payment' ? 'text-emerald-400' : t.type === 'return' ? 'text-red-400' : 'text-[#f0a500]'
-                }`}>
-                  {t.type === 'payment' ? '+' : t.type === 'return' ? '−' : ''}₹{Math.round(Math.abs(t.type === 'payment' ? t.amount : t.value)).toLocaleString('en-IN')}
-                </p>
-                {t.type === 'payment' && isAdmin && (
-                  <button onClick={() => setPaymentModal(t)}
-                    className="text-[#4b5563] hover:text-white p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0" title="Edit payment">
-                    <Pencil size={13} />
-                  </button>
-                )}
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>
@@ -413,6 +545,7 @@ export default function DistributorLedgerDetail() {
         institution={institution}
         initial={paymentModal?.id ? paymentModal : null}
       />
+      <ManualEntryModal open={manualModalOpen} onClose={() => setManualModalOpen(false)} onSave={handleAddManualEntry} institution={institution} />
       <PdfRangeModal open={pdfModalOpen} onClose={() => setPdfModalOpen(false)} onConfirm={handleDownloadPdf} generating={downloadingPdf} />
     </div>
   )

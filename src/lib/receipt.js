@@ -588,7 +588,16 @@ export async function generateLedgerPdfBlob(data) {
     doc.text(`Period: ${period_label}`, 14, 39.5)
   }
 
-  const sortedAsc = transactions.slice().sort((a, b) => new Date(a.at) - new Date(b.at))
+  // manual (pre-system) entries always form their own block ahead of every
+  // automatic entry, regardless of the literal dates typed in for them —
+  // a structural guarantee, not a date-sort coincidence, so the divider
+  // below always lands in the right place even if someone backdates a
+  // manual entry to overlap with real system activity
+  const byDateAsc = (a, b) => new Date(a.at) - new Date(b.at)
+  const manualBlock = transactions.filter(t => t.isManual).slice().sort(byDateAsc)
+  const autoBlock = transactions.filter(t => !t.isManual).slice().sort(byDateAsc)
+  const combined = [...manualBlock, ...autoBlock]
+
   let balance = opening_balance || 0
   const rowTypes = []
   const body = []
@@ -596,24 +605,43 @@ export async function generateLedgerPdfBlob(data) {
     rowTypes.push('opening')
     body.push(['-', 'Opening Balance', 'Brought Forward', '-', '-', fmtINR(Math.abs(balance))])
   }
-  for (const t of sortedAsc) {
-    balance += t.type === 'payment' ? -t.amount : t.value
+
+  function pushRow(t) {
+    const isPaymentLike = t.type === 'payment' || t.type === 'manual-received'
+    balance += isPaymentLike ? -t.amount : t.value
     rowTypes.push(t.type)
     const dateStr = format(new Date(t.at), 'dd.MM.yyyy')
-    if (t.type === 'payment') {
-      body.push([dateStr, 'Payment', 'Cash A/c', fmtINR(t.amount), '-', fmtINR(Math.abs(balance))])
-      continue
+    if (isPaymentLike) {
+      body.push([
+        dateStr,
+        t.isManual ? 'Payment (Manual)' : 'Payment',
+        t.isManual ? 'Cash A/c (Manual)' : 'Cash A/c',
+        fmtINR(t.amount), '-', fmtINR(Math.abs(balance)),
+      ])
+      return
     }
     const isReturn = t.type === 'return'
+    const isManualGiven = t.type === 'manual-given'
     body.push([
       dateStr,
-      isReturn ? 'Credit Note' : 'Purchase Invoice',
-      isReturn ? 'Local Purchase Return' : 'Local Purchase',
+      isReturn ? 'Credit Note' : (isManualGiven ? 'Purchase Invoice (Manual)' : 'Purchase Invoice'),
+      isReturn ? 'Local Purchase Return' : (isManualGiven ? 'Local Purchase (Manual)' : 'Local Purchase'),
       isReturn ? fmtINR(Math.abs(t.value)) : '-',
       isReturn ? '-' : fmtINR(t.value),
       fmtINR(Math.abs(balance)),
     ])
   }
+
+  for (const t of manualBlock) pushRow(t)
+  if (manualBlock.length) {
+    rowTypes.push('divider')
+    body.push([{
+      content: 'System Entries Begin Below — rows above are manually entered pre-system records',
+      colSpan: 6,
+      styles: { halign: 'center', fontStyle: 'bolditalic', fillColor: [237, 233, 254], textColor: [91, 33, 182], fontSize: 7.5 },
+    }])
+  }
+  for (const t of autoBlock) pushRow(t)
 
   autoTable(doc, {
     startY: period_label ? 44 : 39,
@@ -633,6 +661,7 @@ export async function generateLedgerPdfBlob(data) {
     didParseCell(d) {
       if (d.section !== 'body') return
       const type = rowTypes[d.row.index]
+      const MANUAL = [91, 33, 182]
       if (type === 'opening') {
         d.cell.styles.fillColor = [240, 240, 240]
         d.cell.styles.fontStyle = 'bolditalic'
@@ -640,6 +669,13 @@ export async function generateLedgerPdfBlob(data) {
         d.cell.styles.fillColor = [235, 250, 240]
         d.cell.styles.textColor = GREEN
         d.cell.styles.fontStyle = 'bold'
+      } else if (type === 'manual-received') {
+        d.cell.styles.fillColor = [237, 233, 254]
+        d.cell.styles.textColor = MANUAL
+        d.cell.styles.fontStyle = 'bold'
+      } else if (type === 'manual-given') {
+        d.cell.styles.fillColor = [245, 243, 255]
+        if (d.column.index === 4) d.cell.styles.textColor = MANUAL
       } else if (type === 'return' && d.column.index === 3) {
         d.cell.styles.textColor = RED
         d.cell.styles.fontStyle = 'bold'
@@ -651,10 +687,10 @@ export async function generateLedgerPdfBlob(data) {
     didDrawPage: drawHeader,
   })
 
-  const totalBooksGiven = sortedAsc.filter(t => t.type === 'issue').reduce((s, t) => s + t.qty, 0)
-  const totalBooksReturned = sortedAsc.filter(t => t.type === 'return').reduce((s, t) => s + t.qty, 0)
+  const totalBooksGiven = combined.filter(t => t.type === 'issue').reduce((s, t) => s + t.qty, 0)
+  const totalBooksReturned = combined.filter(t => t.type === 'return').reduce((s, t) => s + t.qty, 0)
   const totalBooks = totalBooksGiven - totalBooksReturned
-  const totalReceived = sortedAsc.filter(t => t.type === 'payment').reduce((s, t) => s + t.amount, 0)
+  const totalReceived = combined.filter(t => t.type === 'payment' || t.type === 'manual-received').reduce((s, t) => s + t.amount, 0)
   const outstanding = balance
 
   let y = doc.lastAutoTable.finalY + 10

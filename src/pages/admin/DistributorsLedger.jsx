@@ -5,14 +5,18 @@ import { useNavigate, useLocation } from 'react-router-dom'
 
 function computeTotals(inst) {
   const alts = inst.allotments || []
+  const manual = inst.distributor_manual_entries || []
   const totalGiven = alts.filter(a => (a.qty || 0) > 0).reduce((s, a) => s + a.qty, 0)
   const totalReturned = alts.filter(a => (a.qty || 0) < 0).reduce((s, a) => s + Math.abs(a.qty), 0)
-  const totalOwed = alts.reduce((s, a) => {
+  const autoOwed = alts.reduce((s, a) => {
     const mrp = a.unit_mrp ?? a.books?.mrp ?? 0
     const disc = a.discount_pct || 0
     return s + +(mrp * (1 - disc / 100)).toFixed(2) * (a.qty || 0)
   }, 0)
-  const totalReceived = (inst.distributor_payments || []).reduce((s, p) => s + Number(p.amount || 0), 0)
+  const manualGiven = manual.filter(m => m.entry_type === 'given').reduce((s, m) => s + Number(m.amount || 0), 0)
+  const manualReceived = manual.filter(m => m.entry_type === 'received').reduce((s, m) => s + Number(m.amount || 0), 0)
+  const totalOwed = autoOwed + manualGiven
+  const totalReceived = (inst.distributor_payments || []).reduce((s, p) => s + Number(p.amount || 0), 0) + manualReceived
   const outstanding = totalOwed - totalReceived
   return { totalGiven, totalReturned, totalOwed, totalReceived, outstanding }
 }
@@ -33,7 +37,7 @@ export default function DistributorsLedger() {
     setLoading(true)
     const { data } = await supabase
       .from('institutions')
-      .select('*, allotments(qty, unit_mrp, discount_pct, books(mrp)), distributor_payments(amount)')
+      .select('*, allotments(qty, unit_mrp, discount_pct, books(mrp)), distributor_payments(amount), distributor_manual_entries(entry_type, amount)')
       .order('created_at', { ascending: false })
     setInstitutions(data || [])
     setLoading(false)
