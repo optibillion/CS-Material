@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
-import { ArrowLeft, MapPin, Phone, Plus, X, Package, RotateCcw, Wallet, IndianRupee, FileDown, Loader2 } from 'lucide-react'
+import { ArrowLeft, MapPin, Phone, Plus, X, Package, RotateCcw, Wallet, IndianRupee, FileDown, Loader2, Pencil } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
 import { logAction } from '../../lib/audit'
@@ -16,7 +16,7 @@ const MODES = [
   { val: 'other', label: 'Other' },
 ]
 
-function ReceivePaymentModal({ open, onClose, onSave, institution }) {
+function ReceivePaymentModal({ open, onClose, onSave, institution, initial }) {
   const today = new Date().toISOString().slice(0, 10)
   const [amount, setAmount] = useState('')
   const [date, setDate] = useState(today)
@@ -25,8 +25,16 @@ function ReceivePaymentModal({ open, onClose, onSave, institution }) {
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    if (open) { setAmount(''); setDate(today); setMode('cash'); setNotes('') }
-  }, [open])
+    if (!open) return
+    if (initial) {
+      setAmount(String(initial.amount))
+      setDate(initial.at.slice(0, 10))
+      setMode(initial.mode)
+      setNotes(initial.notes || '')
+    } else {
+      setAmount(''); setDate(today); setMode('cash'); setNotes('')
+    }
+  }, [open, initial])
 
   if (!open) return null
 
@@ -35,7 +43,7 @@ function ReceivePaymentModal({ open, onClose, onSave, institution }) {
     if (!amt || amt <= 0) { toast.error('Enter a valid amount'); return }
     if (!date) { toast.error('Pick a date'); return }
     setSaving(true)
-    await onSave({ amount: amt, date, mode, notes: notes.trim() || null })
+    await onSave({ id: initial?.id, amount: amt, date, mode, notes: notes.trim() || null })
     setSaving(false)
   }
 
@@ -44,7 +52,7 @@ function ReceivePaymentModal({ open, onClose, onSave, institution }) {
       <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl w-full max-w-md p-6">
         <div className="flex items-start justify-between mb-5">
           <div>
-            <h2 className="text-white font-semibold text-lg">Receive Payment</h2>
+            <h2 className="text-white font-semibold text-lg">{initial ? 'Edit Payment' : 'Receive Payment'}</h2>
             <p className="text-[#6b7280] text-sm mt-0.5">from {institution?.name}</p>
           </div>
           <button onClick={onClose} className="text-[#6b7280] hover:text-white p-1 rounded-lg hover:bg-[#2a2a45] transition-all">
@@ -86,7 +94,7 @@ function ReceivePaymentModal({ open, onClose, onSave, institution }) {
           <button onClick={onClose} className="flex-1 px-4 py-2.5 rounded-lg border border-[#2a2a45] text-[#9ca3af] hover:bg-[#2a2a45] text-sm transition-all">Cancel</button>
           <button onClick={handleSave} disabled={saving}
             className="flex-1 px-4 py-2.5 rounded-lg bg-[#bd0a0a] hover:bg-[#a00909] text-white font-semibold text-sm transition-all disabled:opacity-60">
-            {saving ? 'Saving...' : 'Save Entry'}
+            {saving ? 'Saving...' : initial ? 'Save Changes' : 'Save Entry'}
           </button>
         </div>
       </div>
@@ -152,7 +160,7 @@ export default function DistributorLedgerDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
-  const { profile, ledgerAccess } = useAuthStore()
+  const { profile, ledgerAccess, isAdmin } = useAuthStore()
   const basePath = location.pathname.startsWith('/admin') ? '/admin'
     : location.pathname.startsWith('/accountant') ? '/accountant'
     : '/issuer'
@@ -161,7 +169,7 @@ export default function DistributorLedgerDetail() {
   const [allotments, setAllotments] = useState([])
   const [payments, setPayments] = useState([])
   const [loading, setLoading] = useState(true)
-  const [payModalOpen, setPayModalOpen] = useState(false)
+  const [paymentModal, setPaymentModal] = useState(null) // null closed, {} new, {...tx} editing
   const [pdfModalOpen, setPdfModalOpen] = useState(false)
   const [downloadingPdf, setDownloadingPdf] = useState(false)
 
@@ -216,6 +224,7 @@ export default function DistributorLedgerDetail() {
     }))
     const paymentTx = payments.map(p => ({
       type: 'payment',
+      id: p.id,
       at: p.paid_at,
       amount: Number(p.amount),
       mode: p.mode,
@@ -265,19 +274,28 @@ export default function DistributorLedgerDetail() {
     }
   }
 
-  async function handleReceivePayment({ amount, date, mode, notes }) {
-    const { error } = await supabase.from('distributor_payments').insert({
-      institution_id: id,
-      amount,
-      paid_at: date,
-      mode,
-      notes,
-      received_by: profile?.id,
-    })
-    if (error) { toast.error('Failed to record payment'); return }
-    toast.success('Payment recorded')
-    logAction('DISTRIBUTOR_PAYMENT_RECEIVED', `${institution.name} — ₹${amount} via ${mode}`)
-    setPayModalOpen(false)
+  async function handleSavePayment({ id: paymentId, amount, date, mode, notes }) {
+    if (paymentId) {
+      const { error } = await supabase.from('distributor_payments')
+        .update({ amount, paid_at: date, mode, notes })
+        .eq('id', paymentId)
+      if (error) { toast.error('Failed to update payment'); return }
+      toast.success('Payment updated')
+      logAction('DISTRIBUTOR_PAYMENT_EDITED', `${institution.name} — ₹${amount} via ${mode}`)
+    } else {
+      const { error } = await supabase.from('distributor_payments').insert({
+        institution_id: id,
+        amount,
+        paid_at: date,
+        mode,
+        notes,
+        received_by: profile?.id,
+      })
+      if (error) { toast.error('Failed to record payment'); return }
+      toast.success('Payment recorded')
+      logAction('DISTRIBUTOR_PAYMENT_RECEIVED', `${institution.name} — ₹${amount} via ${mode}`)
+    }
+    setPaymentModal(null)
     fetchAll()
   }
 
@@ -311,7 +329,7 @@ export default function DistributorLedgerDetail() {
           <FileDown size={16} /> Download PDF
         </button>
         {ledgerAccess === 'edit' && (
-          <button onClick={() => setPayModalOpen(true)}
+          <button onClick={() => setPaymentModal({})}
             className="flex items-center gap-2 bg-[#bd0a0a] hover:bg-[#a00909] text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all flex-shrink-0">
             <Plus size={16} /> Receive Payment
           </button>
@@ -376,13 +394,25 @@ export default function DistributorLedgerDetail() {
                 }`}>
                   {t.type === 'payment' ? '+' : t.type === 'return' ? '−' : ''}₹{Math.round(Math.abs(t.type === 'payment' ? t.amount : t.value)).toLocaleString('en-IN')}
                 </p>
+                {t.type === 'payment' && isAdmin && (
+                  <button onClick={() => setPaymentModal(t)}
+                    className="text-[#4b5563] hover:text-white p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0" title="Edit payment">
+                    <Pencil size={13} />
+                  </button>
+                )}
               </div>
             ))}
           </div>
         )}
       </div>
 
-      <ReceivePaymentModal open={payModalOpen} onClose={() => setPayModalOpen(false)} onSave={handleReceivePayment} institution={institution} />
+      <ReceivePaymentModal
+        open={!!paymentModal}
+        onClose={() => setPaymentModal(null)}
+        onSave={handleSavePayment}
+        institution={institution}
+        initial={paymentModal?.id ? paymentModal : null}
+      />
       <PdfRangeModal open={pdfModalOpen} onClose={() => setPdfModalOpen(false)} onConfirm={handleDownloadPdf} generating={downloadingPdf} />
     </div>
   )
