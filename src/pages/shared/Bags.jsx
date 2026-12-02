@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
 import { logAction } from '../../lib/audit'
-import { ShoppingBag, Plus, Users, UserCheck, Search, X, Trash2 } from 'lucide-react'
+import { ShoppingBag, Plus, Users, UserCheck, Search, X, Trash2, PackagePlus } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
 
@@ -181,32 +181,106 @@ function IssueBagModal({ open, onClose, onIssueStaff, onIssueStudent }) {
   )
 }
 
+function AddStockModal({ open, onClose, onSave }) {
+  const [qty, setQty] = useState('')
+  const [note, setNote] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (open) { setQty(''); setNote('') }
+  }, [open])
+
+  async function handleSave() {
+    const n = parseInt(qty)
+    if (!n || n <= 0) { toast.error('Enter a valid quantity'); return }
+    setSaving(true)
+    await onSave(n, note.trim())
+    setSaving(false)
+    onClose()
+  }
+
+  if (!open) return null
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 px-4">
+      <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl w-full max-w-sm p-6">
+        <div className="flex items-center justify-between mb-5">
+          <div className="flex items-center gap-2">
+            <PackagePlus size={18} className="text-emerald-400" />
+            <h2 className="text-white font-semibold text-lg">Add Bag Stock</h2>
+          </div>
+          <button onClick={onClose} className="text-[#6b7280] hover:text-white"><X size={18} /></button>
+        </div>
+        <label className="text-[#9ca3af] text-sm mb-1.5 block">Bags received</label>
+        <input
+          type="number" min="1" value={qty}
+          onChange={e => setQty(e.target.value)}
+          onKeyDown={e => e.key === 'Enter' && handleSave()}
+          placeholder="e.g. 200"
+          autoFocus
+          className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg px-3 py-2.5 text-white text-sm focus:outline-none focus:border-emerald-500 placeholder-[#4b5563] mb-4"
+        />
+        <label className="text-[#9ca3af] text-sm mb-1.5 block">Note (optional)</label>
+        <input
+          value={note} onChange={e => setNote(e.target.value)}
+          onKeyDown={e => e.key === 'Enter' && handleSave()}
+          placeholder="e.g. new batch from vendor"
+          className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg px-3 py-2.5 text-white text-sm focus:outline-none focus:border-emerald-500 placeholder-[#4b5563] mb-5"
+        />
+        <div className="flex gap-3">
+          <button onClick={onClose}
+            className="flex-1 px-4 py-2.5 rounded-lg border border-[#2a2a45] text-[#9ca3af] text-sm hover:bg-[#2a2a45] transition-all">
+            Cancel
+          </button>
+          <button onClick={handleSave} disabled={saving || !qty}
+            className="flex-1 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-semibold text-sm transition-all">
+            {saving ? 'Saving...' : 'Add Stock'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function Bags() {
   const { profile, isAdmin } = useAuthStore()
   const [staffBags, setStaffBags] = useState([])
   const [studentBags, setStudentBags] = useState([])
   const [issuerNames, setIssuerNames] = useState({})
+  const [stockAdditions, setStockAdditions] = useState([])
   const [modalOpen, setModalOpen] = useState(false)
+  const [stockModalOpen, setStockModalOpen] = useState(false)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => { fetchAll() }, [])
 
   async function fetchAll() {
     setLoading(true)
-    const [{ data: staff }, { data: students }, { data: users }] = await Promise.all([
+    const [{ data: staff }, { data: students }, { data: users }, { data: additions }] = await Promise.all([
       supabase.from('staff_bag_issuances').select('*').order('issued_at', { ascending: false }),
       supabase.from('students')
         .select('id, name, student_id, bag_issued, bag_issued_by, bag_issued_at')
         .eq('bag_issued', true)
         .order('bag_issued_at', { ascending: false }),
       supabase.from('users').select('id, name'),
+      supabase.from('bag_stock_additions').select('*').order('added_at', { ascending: false }),
     ])
     setStaffBags(staff || [])
     setStudentBags(students || [])
     const map = {}
     ;(users || []).forEach(u => { map[u.id] = u.name })
     setIssuerNames(map)
+    setStockAdditions(additions || [])
     setLoading(false)
+  }
+
+  async function handleAddStock(qty, note) {
+    const { error } = await supabase.from('bag_stock_additions').insert({
+      qty, note: note || null, added_by: profile?.id,
+    })
+    if (error) { toast.error('Failed to add stock — has add_bag_stock.sql been run in Supabase?'); return }
+    toast.success(`+${qty} bags added to stock`)
+    logAction('BAG_STOCK_ADDED', `+${qty} bags${note ? ` — ${note}` : ''}`)
+    fetchAll()
   }
 
   async function handleIssueStaff(name) {
@@ -255,6 +329,15 @@ export default function Bags() {
     ...studentBags.map(b => ({ ...b, _type: 'student', _date: b.bag_issued_at, _key: 'student-' + b.id, _issuerId: b.bag_issued_by })),
   ].sort((a, b) => new Date(b._date || 0) - new Date(a._date || 0))
 
+  // Total is the sum of every recorded stock-in batch; issued is every bag
+  // currently out (staff + student), so this reconciles correctly even for
+  // bags that were issued before stock tracking existed — the moment a
+  // total is entered, remaining already accounts for all of them.
+  const totalStock = stockAdditions.reduce((s, r) => s + (r.qty || 0), 0)
+  const issuedCount = allBags.length
+  const remaining = totalStock - issuedCount
+  const hasStock = stockAdditions.length > 0
+
   return (
     <div className="p-4 md:p-6 space-y-5">
       <div className="flex items-center justify-between">
@@ -264,11 +347,46 @@ export default function Bags() {
             {allBags.length} bag{allBags.length !== 1 ? 's' : ''} issued total
           </p>
         </div>
-        <button onClick={() => setModalOpen(true)}
-          className="flex items-center gap-2 bg-[#f0a500] hover:bg-[#d4920a] text-black font-semibold px-4 py-2.5 rounded-lg text-sm transition-all">
-          <Plus size={16} /> Issue Bag
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setStockModalOpen(true)}
+            className="flex items-center gap-2 bg-[#1a1a2e] border border-[#2a2a45] hover:border-emerald-500/50 text-[#9ca3af] hover:text-emerald-400 font-semibold px-4 py-2.5 rounded-lg text-sm transition-all">
+            <PackagePlus size={16} /> Add Stock
+          </button>
+          <button onClick={() => setModalOpen(true)}
+            className="flex items-center gap-2 bg-[#f0a500] hover:bg-[#d4920a] text-black font-semibold px-4 py-2.5 rounded-lg text-sm transition-all">
+            <Plus size={16} /> Issue Bag
+          </button>
+        </div>
       </div>
+
+      {!loading && (
+        hasStock ? (
+          <div className="grid grid-cols-3 divide-x divide-[#2a2a45] bg-[#1a1a2e] border border-[#2a2a45] rounded-xl">
+            <div className="py-3.5 text-center">
+              <p className="text-white text-xl font-bold">{totalStock}</p>
+              <p className="text-[#6b7280] text-xs mt-0.5">Total Stock</p>
+            </div>
+            <div className="py-3.5 text-center">
+              <p className="text-red-400 text-xl font-bold">{issuedCount}</p>
+              <p className="text-[#6b7280] text-xs mt-0.5">Issued</p>
+            </div>
+            <div className="py-3.5 text-center">
+              <p className={`text-xl font-bold ${remaining < 0 ? 'text-purple-400' : remaining === 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                {remaining}{remaining < 0 ? ' (short)' : ''}
+              </p>
+              <p className="text-[#6b7280] text-xs mt-0.5">Remaining</p>
+            </div>
+          </div>
+        ) : (
+          <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl px-4 py-3 flex items-center justify-between">
+            <p className="text-[#9ca3af] text-sm">No stock recorded yet — add how many bags you have to track remaining</p>
+            <button onClick={() => setStockModalOpen(true)}
+              className="text-emerald-400 text-sm font-semibold hover:text-emerald-300 transition-colors flex-shrink-0 ml-3">
+              Add Stock
+            </button>
+          </div>
+        )
+      )}
 
       {loading ? (
         <div className="space-y-3">
@@ -337,6 +455,11 @@ export default function Bags() {
         onClose={() => setModalOpen(false)}
         onIssueStaff={handleIssueStaff}
         onIssueStudent={handleIssueStudent}
+      />
+      <AddStockModal
+        open={stockModalOpen}
+        onClose={() => setStockModalOpen(false)}
+        onSave={handleAddStock}
       />
     </div>
   )
