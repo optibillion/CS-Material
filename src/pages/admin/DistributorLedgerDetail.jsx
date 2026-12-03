@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
-import { ArrowLeft, MapPin, Phone, Plus, X, Package, RotateCcw, Wallet, IndianRupee, FileDown, Loader2, Pencil, History } from 'lucide-react'
+import { ArrowLeft, MapPin, Phone, Plus, X, Package, RotateCcw, Wallet, IndianRupee, FileDown, Loader2, Pencil, History, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
 import { logAction } from '../../lib/audit'
@@ -102,7 +102,7 @@ function ReceivePaymentModal({ open, onClose, onSave, institution, initial }) {
   )
 }
 
-function ManualEntryModal({ open, onClose, onSave, institution }) {
+function ManualEntryModal({ open, onClose, onSave, institution, initial }) {
   const today = new Date().toISOString().slice(0, 10)
   const [entryType, setEntryType] = useState('given')
   const [date, setDate] = useState(today)
@@ -111,8 +111,16 @@ function ManualEntryModal({ open, onClose, onSave, institution }) {
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    if (open) { setEntryType('given'); setDate(today); setAmount(''); setNotes('') }
-  }, [open])
+    if (!open) return
+    if (initial) {
+      setEntryType(initial.entryType)
+      setDate(initial.at.slice(0, 10))
+      setAmount(String(initial.amount))
+      setNotes(initial.notes || '')
+    } else {
+      setEntryType('given'); setDate(today); setAmount(''); setNotes('')
+    }
+  }, [open, initial])
 
   if (!open) return null
 
@@ -121,7 +129,7 @@ function ManualEntryModal({ open, onClose, onSave, institution }) {
     if (!amt || amt <= 0) { toast.error('Enter a valid amount'); return }
     if (!date) { toast.error('Pick a date'); return }
     setSaving(true)
-    await onSave({ entryType, date, amount: amt, notes: notes.trim() || null })
+    await onSave({ id: initial?.id, entryType, date, amount: amt, notes: notes.trim() || null })
     setSaving(false)
   }
 
@@ -130,7 +138,7 @@ function ManualEntryModal({ open, onClose, onSave, institution }) {
       <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl w-full max-w-md p-6">
         <div className="flex items-start justify-between mb-5">
           <div>
-            <h2 className="text-white font-semibold text-lg">Manual Entry</h2>
+            <h2 className="text-white font-semibold text-lg">{initial ? 'Edit Manual Entry' : 'Manual Entry'}</h2>
             <p className="text-[#6b7280] text-sm mt-0.5">Backfill pre-system history for {institution?.name}</p>
           </div>
           <button onClick={onClose} className="text-[#6b7280] hover:text-white p-1 rounded-lg hover:bg-[#2a2a45] transition-all">
@@ -177,7 +185,7 @@ function ManualEntryModal({ open, onClose, onSave, institution }) {
           <button onClick={onClose} className="flex-1 px-4 py-2.5 rounded-lg border border-[#2a2a45] text-[#9ca3af] hover:bg-[#2a2a45] text-sm transition-all">Cancel</button>
           <button onClick={handleSave} disabled={saving}
             className="flex-1 px-4 py-2.5 rounded-lg bg-[#bd0a0a] hover:bg-[#a00909] text-white font-semibold text-sm transition-all disabled:opacity-60">
-            {saving ? 'Saving...' : 'Add Entry'}
+            {saving ? 'Saving...' : initial ? 'Save Changes' : 'Add Entry'}
           </button>
         </div>
       </div>
@@ -254,7 +262,7 @@ export default function DistributorLedgerDetail() {
   const [manualEntries, setManualEntries] = useState([])
   const [loading, setLoading] = useState(true)
   const [paymentModal, setPaymentModal] = useState(null) // null closed, {} new, {...tx} editing
-  const [manualModalOpen, setManualModalOpen] = useState(false)
+  const [manualModal, setManualModal] = useState(null) // null closed, {} new, {...tx} editing
   const [pdfModalOpen, setPdfModalOpen] = useState(false)
   const [downloadingPdf, setDownloadingPdf] = useState(false)
 
@@ -326,6 +334,7 @@ export default function DistributorLedgerDetail() {
     const manualTx = manualEntries.map(m => ({
       type: m.entry_type === 'given' ? 'manual-given' : 'manual-received',
       id: m.id,
+      entryType: m.entry_type,
       at: m.entry_date,
       amount: Number(m.amount),
       value: m.entry_type === 'given' ? Number(m.amount) : -Number(m.amount),
@@ -400,19 +409,37 @@ export default function DistributorLedgerDetail() {
     fetchAll()
   }
 
-  async function handleAddManualEntry({ entryType, date, amount, notes }) {
-    const { error } = await supabase.from('distributor_manual_entries').insert({
-      institution_id: id,
-      entry_type: entryType,
-      entry_date: date,
-      amount,
-      notes,
-      created_by: profile?.id,
-    })
-    if (error) { toast.error('Failed to add manual entry — has add_distributor_manual_entries.sql been run in Supabase?'); return }
-    toast.success('Manual entry added')
-    logAction('DISTRIBUTOR_MANUAL_ENTRY_ADDED', `${institution.name} — ${entryType} ₹${amount} (manual)`)
-    setManualModalOpen(false)
+  async function handleSaveManualEntry({ id: entryId, entryType, date, amount, notes }) {
+    if (entryId) {
+      const { error } = await supabase.from('distributor_manual_entries')
+        .update({ entry_type: entryType, entry_date: date, amount, notes })
+        .eq('id', entryId)
+      if (error) { toast.error('Failed to update manual entry — has the latest add_distributor_manual_entries SQL been run in Supabase?'); return }
+      toast.success('Manual entry updated')
+      logAction('DISTRIBUTOR_MANUAL_ENTRY_EDITED', `${institution.name} — ${entryType} ₹${amount} (manual)`)
+    } else {
+      const { error } = await supabase.from('distributor_manual_entries').insert({
+        institution_id: id,
+        entry_type: entryType,
+        entry_date: date,
+        amount,
+        notes,
+        created_by: profile?.id,
+      })
+      if (error) { toast.error('Failed to add manual entry — has add_distributor_manual_entries.sql been run in Supabase?'); return }
+      toast.success('Manual entry added')
+      logAction('DISTRIBUTOR_MANUAL_ENTRY_ADDED', `${institution.name} — ${entryType} ₹${amount} (manual)`)
+    }
+    setManualModal(null)
+    fetchAll()
+  }
+
+  async function handleDeleteManualEntry(entry) {
+    if (!window.confirm(`Delete this manual ${entry.entryType === 'given' ? 'given' : 'received'} entry of ₹${Math.round(entry.amount).toLocaleString('en-IN')}? This cannot be undone.`)) return
+    const { error } = await supabase.from('distributor_manual_entries').delete().eq('id', entry.id)
+    if (error) { toast.error('Failed to delete manual entry'); return }
+    toast.success('Manual entry deleted')
+    logAction('DISTRIBUTOR_MANUAL_ENTRY_DELETED', `${institution.name} — ${entry.entryType} ₹${entry.amount} (manual)`)
     fetchAll()
   }
 
@@ -446,7 +473,7 @@ export default function DistributorLedgerDetail() {
           <FileDown size={16} /> Download PDF
         </button>
         {ledgerAccess === 'edit' && (
-          <button onClick={() => setManualModalOpen(true)}
+          <button onClick={() => setManualModal({})}
             className="flex items-center gap-2 bg-[#2a2a45] hover:bg-[#3a3a55] text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all flex-shrink-0">
             <History size={16} /> Manual Entry
           </button>
@@ -531,6 +558,18 @@ export default function DistributorLedgerDetail() {
                       <Pencil size={13} />
                     </button>
                   )}
+                  {t.isManual && ledgerAccess === 'edit' && (
+                    <>
+                      <button onClick={() => setManualModal(t)}
+                        className="text-[#4b5563] hover:text-white p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0" title="Edit manual entry">
+                        <Pencil size={13} />
+                      </button>
+                      <button onClick={() => handleDeleteManualEntry(t)}
+                        className="text-[#4b5563] hover:text-red-400 p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0" title="Delete manual entry">
+                        <Trash2 size={13} />
+                      </button>
+                    </>
+                  )}
                 </div>
               )
             })}
@@ -545,7 +584,13 @@ export default function DistributorLedgerDetail() {
         institution={institution}
         initial={paymentModal?.id ? paymentModal : null}
       />
-      <ManualEntryModal open={manualModalOpen} onClose={() => setManualModalOpen(false)} onSave={handleAddManualEntry} institution={institution} />
+      <ManualEntryModal
+        open={!!manualModal}
+        onClose={() => setManualModal(null)}
+        onSave={handleSaveManualEntry}
+        institution={institution}
+        initial={manualModal?.id ? manualModal : null}
+      />
       <PdfRangeModal open={pdfModalOpen} onClose={() => setPdfModalOpen(false)} onConfirm={handleDownloadPdf} generating={downloadingPdf} />
     </div>
   )
