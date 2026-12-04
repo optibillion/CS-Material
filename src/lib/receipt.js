@@ -723,9 +723,10 @@ export async function generateLedgerPdfBlob(data) {
     didDrawPage: drawHeader,
   })
 
-  const totalBooksGiven = combined.filter(t => t.type === 'issue').reduce((s, t) => s + t.qty, 0)
-  const totalBooksReturned = combined.filter(t => t.type === 'return').reduce((s, t) => s + t.qty, 0)
-  const totalBooks = totalBooksGiven - totalBooksReturned
+  // no book-count card here: a manual entry is a flat money amount with no
+  // qty behind it, so a "Total Books" figure next to money totals that mix
+  // in manual entries would look like it doesn't reconcile. Book counts are
+  // system-only and belong on the in-app ledger view, not this PDF.
   const totalReceived = combined.filter(t => t.type === 'payment' || t.type === 'manual-received').reduce((s, t) => s + t.amount, 0)
   const outstanding = balance
   const outstandingLabel = ledgerBalanceLabel(outstanding)
@@ -734,9 +735,8 @@ export async function generateLedgerPdfBlob(data) {
   if (y > 260) { doc.addPage(); drawHeader(); y = 30 }
 
   const gap = 6
-  const cardW = (pageWidth - 28 - gap * 2) / 3
+  const cardW = (pageWidth - 28 - gap) / 2
   const cards = [
-    { label: 'TOTAL BOOKS', value: String(totalBooks), color: DARK },
     { label: 'TOTAL RECEIVED', value: `Rs ${fmtINR(totalReceived)}`, color: GREEN },
     { label: `TOTAL OUTSTANDING (${outstandingLabel.side === 'Cr' ? 'IN THEIR FAVOR' : 'OWED TO US'})`, value: `Rs ${outstandingLabel.amount} ${outstandingLabel.side}`, color: outstandingLabel.side === 'Cr' ? GREEN : BRAND },
   ]

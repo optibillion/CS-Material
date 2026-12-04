@@ -492,12 +492,18 @@ export default function DistributorLedgerDetail() {
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-        <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4">
-          <p className="text-[#6b7280] text-[10px] uppercase tracking-wide">Books Given</p>
+        <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4" title="Counts only system (auto-tracked) dispatches — manual entries are a flat amount with no book quantity attached">
+          <p className="text-[#6b7280] text-[10px] uppercase tracking-wide flex items-center gap-1 flex-wrap">
+            Books Given
+            <span className="text-[8px] px-1 py-0.5 rounded bg-[#2a2a45] text-[#6b7280] normal-case tracking-normal">system only</span>
+          </p>
           <p className="text-white text-xl font-bold mt-1">{totals.totalGiven}</p>
         </div>
-        <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4">
-          <p className="text-[#6b7280] text-[10px] uppercase tracking-wide">Books Returned</p>
+        <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4" title="Counts only system (auto-tracked) returns — manual entries are a flat amount with no book quantity attached">
+          <p className="text-[#6b7280] text-[10px] uppercase tracking-wide flex items-center gap-1 flex-wrap">
+            Books Returned
+            <span className="text-[8px] px-1 py-0.5 rounded bg-[#2a2a45] text-[#6b7280] normal-case tracking-normal">system only</span>
+          </p>
           <p className="text-red-400 text-xl font-bold mt-1">{totals.totalReturned}</p>
         </div>
         <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4">
