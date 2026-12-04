@@ -540,6 +540,66 @@ function fmtINR(n) {
   return (Math.round((n || 0) * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
+// ties on the same calendar date (most often manual entries, which only
+// carry a date, not a time) break on created_at — otherwise re-sorting an
+// already-descending DB page ascending leaves same-day rows in whatever
+// order Postgres happened to hand back, so the running balance after each
+// individual same-day row looks scrambled even though the day's net total
+// still comes out right
+function byLedgerDateAsc(a, b) {
+  return new Date(a.at) - new Date(b.at) || new Date(a.created_at || a.at) - new Date(b.created_at || b.at)
+}
+
+// positive balance = distributor still owes us (Dr, receivable from them);
+// negative = they've overpaid / we owe them (Cr, in their favor) — shown as
+// a suffix so a reader can tell who's in the black without doing the math
+export function ledgerBalanceLabel(balance) {
+  return { amount: fmtINR(Math.abs(balance)), side: balance < 0 ? 'Cr' : 'Dr' }
+}
+
+// single source of truth for ledger row order, voucher labels, and the
+// running balance — shared by the on-screen Transaction History table and
+// the PDF so the two can never drift apart
+export function buildLedgerRows(transactions, openingBalance = 0, showOpening = false) {
+  // manual (pre-system) entries always form their own block ahead of every
+  // automatic entry, regardless of the literal dates typed in for them —
+  // a structural guarantee, not a date-sort coincidence
+  const manualBlock = transactions.filter(t => t.isManual).slice().sort(byLedgerDateAsc)
+  const autoBlock = transactions.filter(t => !t.isManual).slice().sort(byLedgerDateAsc)
+
+  let balance = openingBalance || 0
+  const rows = []
+  if (showOpening) {
+    rows.push({ type: 'opening', at: null, isManual: false, voucherType: 'Opening Balance', particulars: 'Brought Forward', toPay: null, toReceive: null, balance, source: null })
+  }
+
+  function pushRow(t) {
+    const isPaymentLike = t.type === 'payment' || t.type === 'manual-received'
+    balance += isPaymentLike ? -t.amount : t.value
+    const isReturn = t.type === 'return'
+    const isManualGiven = t.type === 'manual-given'
+    let voucherType, particulars, toPay, toReceive
+    if (isPaymentLike) {
+      voucherType = t.isManual ? 'Payment (Manual)' : 'Payment'
+      particulars = t.isManual ? 'Cash A/c (Manual)' : 'Cash A/c'
+      toPay = t.amount
+      toReceive = null
+    } else {
+      voucherType = isReturn ? 'Credit Note' : (isManualGiven ? 'Purchase Invoice (Manual)' : 'Purchase Invoice')
+      particulars = isReturn ? 'Local Purchase Return' : (isManualGiven ? 'Local Purchase (Manual)' : 'Local Purchase')
+      toPay = isReturn ? Math.abs(t.value) : null
+      toReceive = isReturn ? null : t.value
+    }
+    rows.push({ type: t.type, at: t.at, isManual: !!t.isManual, voucherType, particulars, toPay, toReceive, balance, source: t })
+  }
+
+  for (const t of manualBlock) pushRow(t)
+  const dividerAfter = manualBlock.length ? rows.length : null
+  for (const t of autoBlock) pushRow(t)
+
+  return { rows, dividerAfter, finalBalance: balance }
+}
+
 // Built with jsPDF + autoTable directly (vector text/lines), not the
 // html2canvas raster pipeline every other document here uses — a rasterized
 // page is sliced into fixed-height chunks with no idea where a table row
@@ -588,60 +648,36 @@ export async function generateLedgerPdfBlob(data) {
     doc.text(`Period: ${period_label}`, 14, 39.5)
   }
 
-  // manual (pre-system) entries always form their own block ahead of every
-  // automatic entry, regardless of the literal dates typed in for them —
-  // a structural guarantee, not a date-sort coincidence, so the divider
-  // below always lands in the right place even if someone backdates a
-  // manual entry to overlap with real system activity
-  const byDateAsc = (a, b) => new Date(a.at) - new Date(b.at)
-  const manualBlock = transactions.filter(t => t.isManual).slice().sort(byDateAsc)
-  const autoBlock = transactions.filter(t => !t.isManual).slice().sort(byDateAsc)
-  const combined = [...manualBlock, ...autoBlock]
+  const { rows, dividerAfter, finalBalance } = buildLedgerRows(transactions, opening_balance, showPeriod)
+  const combined = transactions.length ? [...transactions] : []
 
-  let balance = opening_balance || 0
   const rowTypes = []
   const body = []
-  if (showPeriod) {
-    rowTypes.push('opening')
-    body.push(['-', 'Opening Balance', 'Brought Forward', '-', '-', fmtINR(Math.abs(balance))])
-  }
-
-  function pushRow(t) {
-    const isPaymentLike = t.type === 'payment' || t.type === 'manual-received'
-    balance += isPaymentLike ? -t.amount : t.value
-    rowTypes.push(t.type)
-    const dateStr = format(new Date(t.at), 'dd.MM.yyyy')
-    if (isPaymentLike) {
-      body.push([
-        dateStr,
-        t.isManual ? 'Payment (Manual)' : 'Payment',
-        t.isManual ? 'Cash A/c (Manual)' : 'Cash A/c',
-        fmtINR(t.amount), '-', fmtINR(Math.abs(balance)),
-      ])
+  rows.forEach((r, idx) => {
+    if (dividerAfter !== null && idx === dividerAfter) {
+      rowTypes.push('divider')
+      body.push([{
+        content: 'System Entries Begin Below — rows above are manually entered pre-system records',
+        colSpan: 6,
+        styles: { halign: 'center', fontStyle: 'bolditalic', fillColor: [237, 233, 254], textColor: [91, 33, 182], fontSize: 7.5 },
+      }])
+    }
+    rowTypes.push(r.type)
+    const bal = ledgerBalanceLabel(r.balance)
+    if (r.type === 'opening') {
+      body.push(['-', r.voucherType, r.particulars, '-', '-', `${bal.amount} ${bal.side}`])
       return
     }
-    const isReturn = t.type === 'return'
-    const isManualGiven = t.type === 'manual-given'
     body.push([
-      dateStr,
-      isReturn ? 'Credit Note' : (isManualGiven ? 'Purchase Invoice (Manual)' : 'Purchase Invoice'),
-      isReturn ? 'Local Purchase Return' : (isManualGiven ? 'Local Purchase (Manual)' : 'Local Purchase'),
-      isReturn ? fmtINR(Math.abs(t.value)) : '-',
-      isReturn ? '-' : fmtINR(t.value),
-      fmtINR(Math.abs(balance)),
+      format(new Date(r.at), 'dd.MM.yyyy'),
+      r.voucherType,
+      r.particulars,
+      r.toPay != null ? fmtINR(r.toPay) : '-',
+      r.toReceive != null ? fmtINR(r.toReceive) : '-',
+      `${bal.amount} ${bal.side}`,
     ])
-  }
-
-  for (const t of manualBlock) pushRow(t)
-  if (manualBlock.length) {
-    rowTypes.push('divider')
-    body.push([{
-      content: 'System Entries Begin Below — rows above are manually entered pre-system records',
-      colSpan: 6,
-      styles: { halign: 'center', fontStyle: 'bolditalic', fillColor: [237, 233, 254], textColor: [91, 33, 182], fontSize: 7.5 },
-    }])
-  }
-  for (const t of autoBlock) pushRow(t)
+  })
+  const balance = finalBalance
 
   autoTable(doc, {
     startY: period_label ? 44 : 39,
@@ -656,7 +692,7 @@ export async function generateLedgerPdfBlob(data) {
       1: { cellWidth: 28 },
       3: { halign: 'right', cellWidth: 28 },
       4: { halign: 'right', cellWidth: 30 },
-      5: { halign: 'right', cellWidth: 28, fontStyle: 'bold' },
+      5: { halign: 'right', cellWidth: 32, fontStyle: 'bold' },
     },
     didParseCell(d) {
       if (d.section !== 'body') return
@@ -692,6 +728,7 @@ export async function generateLedgerPdfBlob(data) {
   const totalBooks = totalBooksGiven - totalBooksReturned
   const totalReceived = combined.filter(t => t.type === 'payment' || t.type === 'manual-received').reduce((s, t) => s + t.amount, 0)
   const outstanding = balance
+  const outstandingLabel = ledgerBalanceLabel(outstanding)
 
   let y = doc.lastAutoTable.finalY + 10
   if (y > 260) { doc.addPage(); drawHeader(); y = 30 }
@@ -701,7 +738,7 @@ export async function generateLedgerPdfBlob(data) {
   const cards = [
     { label: 'TOTAL BOOKS', value: String(totalBooks), color: DARK },
     { label: 'TOTAL RECEIVED', value: `Rs ${fmtINR(totalReceived)}`, color: GREEN },
-    { label: 'TOTAL OUTSTANDING', value: `Rs ${fmtINR(Math.abs(outstanding))}`, color: BRAND },
+    { label: `TOTAL OUTSTANDING (${outstandingLabel.side === 'Cr' ? 'IN THEIR FAVOR' : 'OWED TO US'})`, value: `Rs ${outstandingLabel.amount} ${outstandingLabel.side}`, color: outstandingLabel.side === 'Cr' ? GREEN : BRAND },
   ]
   cards.forEach((c, i) => {
     const x = 14 + i * (cardW + gap)

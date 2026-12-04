@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
@@ -6,7 +6,7 @@ import { ArrowLeft, MapPin, Phone, Plus, X, Package, RotateCcw, Wallet, IndianRu
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
 import { logAction } from '../../lib/audit'
-import { generateLedgerPdfBlob, downloadLedgerPdf } from '../../lib/receipt'
+import { generateLedgerPdfBlob, downloadLedgerPdf, buildLedgerRows, ledgerBalanceLabel } from '../../lib/receipt'
 
 const MODES = [
   { val: 'cash', label: 'Cash' },
@@ -274,7 +274,7 @@ export default function DistributorLedgerDetail() {
       supabase.from('institutions').select('*').eq('id', id).single(),
       supabase.from('allotments').select('qty, unit_mrp, discount_pct, allotted_at, is_reversal, books(mrp)').eq('institution_id', id).order('allotted_at', { ascending: false }),
       supabase.from('distributor_payments').select('*, users(name)').eq('institution_id', id).order('paid_at', { ascending: false }),
-      supabase.from('distributor_manual_entries').select('*').eq('institution_id', id).order('entry_date', { ascending: false }),
+      supabase.from('distributor_manual_entries').select('*').eq('institution_id', id).order('entry_date', { ascending: false }).order('created_at', { ascending: false }),
     ])
     if (!inst) { toast.error('Distributor not found'); navigate(`${basePath}/distributors-ledger`); return }
     setInstitution(inst)
@@ -336,13 +336,18 @@ export default function DistributorLedgerDetail() {
       id: m.id,
       entryType: m.entry_type,
       at: m.entry_date,
+      created_at: m.created_at,
       amount: Number(m.amount),
       value: m.entry_type === 'given' ? Number(m.amount) : -Number(m.amount),
       notes: m.notes,
       isManual: true,
     }))
-    return [...batchTx, ...paymentTx, ...manualTx].sort((a, b) => new Date(b.at) - new Date(a.at))
+    return [...batchTx, ...paymentTx, ...manualTx]
   }, [allotments, payments, manualEntries])
+
+  // same ordering, voucher labels, and running balance as the PDF — built
+  // from the shared helper so the two views can never show different numbers
+  const ledger = useMemo(() => buildLedgerRows(transactions, 0, false), [transactions])
 
   async function handleDownloadPdf({ from, to }) {
     if (downloadingPdf) return
@@ -512,68 +517,165 @@ export default function DistributorLedgerDetail() {
       </div>
 
       <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#2a2a45]">
+        <div className="px-5 py-4 border-b border-[#2a2a45] flex items-center justify-between">
           <h2 className="text-white font-semibold text-sm">Transaction History</h2>
+          <p className="text-[#6b7280] text-[11px]">Same columns &amp; running balance as the Ledger PDF</p>
         </div>
-        {transactions.length === 0 ? (
+        {ledger.rows.length === 0 ? (
           <p className="text-[#6b7280] text-sm text-center py-10">No transactions yet</p>
         ) : (
-          <div className="divide-y divide-[#2a2a45]">
-            {transactions.map((t, i) => {
-              const isPaymentLike = t.type === 'payment' || t.type === 'manual-received'
-              const isReturn = t.type === 'return'
-              const label = isPaymentLike ? 'Payment Received' : isReturn ? 'Books Returned' : 'Books Given'
-              const amountVal = isPaymentLike ? t.amount : t.value
-              return (
-                <div key={i} className={`flex items-center gap-3 px-5 py-3.5 ${t.isManual ? 'bg-indigo-500/[0.03]' : ''}`}>
-                  <div className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${
-                    isPaymentLike ? 'bg-emerald-500/10' : isReturn ? 'bg-red-500/10' : 'bg-[#bd0a0a]/10'
-                  }`}>
-                    {isPaymentLike ? <Wallet size={16} className="text-emerald-400" />
-                      : isReturn ? <RotateCcw size={16} className="text-red-400" />
-                      : <Package size={16} className="text-[#bd0a0a]" />}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-white text-sm font-medium flex items-center gap-1.5 flex-wrap">
-                      {label}
-                      {t.isManual && (
-                        <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 font-bold tracking-wide">MANUAL</span>
+          <>
+            {/* Desktop table — mirrors the Ledger PDF's (A)-(F) columns so the two always agree */}
+            <div className="mob-table overflow-x-auto">
+              <table className="w-full min-w-[840px]">
+                <thead>
+                  <tr className="border-b border-[#2a2a45]">
+                    {['DATE', 'VOUCHER TYPE', 'PARTICULARS', 'TO PAY (DR)', 'TO RECEIVE (CR)', 'BALANCE', ''].map(h => (
+                      <th key={h} className="text-left text-[#6b7280] text-xs font-medium px-5 py-3">{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#2a2a45]">
+                  {ledger.rows.map((r, i) => {
+                    const t = r.source
+                    const bal = ledgerBalanceLabel(r.balance)
+                    const isPaymentLike = r.type === 'payment' || r.type === 'manual-received'
+                    return (
+                      <Fragment key={t?.id || `row-${i}`}>
+                        {ledger.dividerAfter === i && (
+                          <tr>
+                            <td colSpan={7} className="px-5 py-2 text-center text-[11px] font-semibold text-indigo-300 bg-indigo-500/10">
+                              System Entries Begin Below — rows above are manually entered pre-system records
+                            </td>
+                          </tr>
+                        )}
+                        <tr className={`hover:bg-[#12121f] transition-colors ${r.isManual ? 'bg-indigo-500/[0.03]' : ''}`}>
+                          <td className="px-5 py-3 text-[#9ca3af] text-sm whitespace-nowrap">{r.at ? format(new Date(r.at), 'dd MMM yyyy') : '-'}</td>
+                          <td className="px-5 py-3 text-white text-sm font-medium whitespace-nowrap">
+                            {r.voucherType}
+                            {r.isManual && (
+                              <span className="ml-1.5 text-[9px] px-1.5 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 font-bold tracking-wide align-middle">MANUAL</span>
+                            )}
+                          </td>
+                          <td className="px-5 py-3 text-[#9ca3af] text-sm">
+                            {r.particulars}
+                            {t?.type === 'payment' && <span className="block text-[#6b7280] text-xs mt-0.5">{modeLabel(t.mode)}{t.by ? ` · by ${t.by}` : ''}</span>}
+                            {!isPaymentLike && !r.isManual && t && <span className="block text-[#6b7280] text-xs mt-0.5">{t.qty} cop{t.qty === 1 ? 'y' : 'ies'}</span>}
+                            {t?.notes && <span className="block text-[#4b5563] text-xs mt-0.5">{t.notes}</span>}
+                          </td>
+                          <td className={`px-5 py-3 text-right text-sm font-semibold whitespace-nowrap ${
+                            r.type === 'payment' ? 'text-emerald-400' : r.type === 'manual-received' ? 'text-indigo-300' : r.type === 'return' ? 'text-red-400' : 'text-[#6b7280]'
+                          }`}>
+                            {r.toPay != null ? `₹${Math.round(r.toPay).toLocaleString('en-IN')}` : '-'}
+                          </td>
+                          <td className={`px-5 py-3 text-right text-sm font-semibold whitespace-nowrap ${
+                            r.type === 'issue' ? 'text-[#f0a500]' : r.type === 'manual-given' ? 'text-indigo-300' : 'text-[#6b7280]'
+                          }`}>
+                            {r.toReceive != null ? `₹${Math.round(r.toReceive).toLocaleString('en-IN')}` : '-'}
+                          </td>
+                          <td className={`px-5 py-3 text-right text-sm font-bold whitespace-nowrap ${bal.side === 'Cr' ? 'text-emerald-400' : 'text-[#f0a500]'}`}>
+                            ₹{bal.amount} <span className="text-[10px] font-normal text-[#6b7280]">{bal.side}</span>
+                          </td>
+                          <td className="px-5 py-3">
+                            <div className="flex items-center justify-end gap-1">
+                              {t?.type === 'payment' && isAdmin && (
+                                <button onClick={() => setPaymentModal(t)}
+                                  className="text-[#4b5563] hover:text-white p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all" title="Edit payment">
+                                  <Pencil size={13} />
+                                </button>
+                              )}
+                              {r.isManual && ledgerAccess === 'edit' && (
+                                <>
+                                  <button onClick={() => setManualModal(t)}
+                                    className="text-[#4b5563] hover:text-white p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all" title="Edit manual entry">
+                                    <Pencil size={13} />
+                                  </button>
+                                  <button onClick={() => handleDeleteManualEntry(t)}
+                                    className="text-[#4b5563] hover:text-red-400 p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all" title="Delete manual entry">
+                                    <Trash2 size={13} />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      </Fragment>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile cards */}
+            <div className="mob-cards divide-y divide-[#2a2a45]">
+              {ledger.rows.map((r, i) => {
+                const t = r.source
+                const bal = ledgerBalanceLabel(r.balance)
+                const isPaymentLike = r.type === 'payment' || r.type === 'manual-received'
+                const isReturn = r.type === 'return'
+                const label = isPaymentLike ? 'Payment Received' : isReturn ? 'Books Returned' : 'Books Given'
+                const amountVal = r.toPay != null ? r.toPay : r.toReceive
+                return (
+                  <Fragment key={t?.id || `card-${i}`}>
+                    {ledger.dividerAfter === i && (
+                      <div className="px-5 py-2 text-center text-[11px] font-semibold text-indigo-300 bg-indigo-500/10">
+                        System Entries Begin Below — rows above are manually entered pre-system records
+                      </div>
+                    )}
+                    <div className={`flex items-center gap-3 px-5 py-3.5 ${r.isManual ? 'bg-indigo-500/[0.03]' : ''}`}>
+                      <div className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${
+                        isPaymentLike ? 'bg-emerald-500/10' : isReturn ? 'bg-red-500/10' : 'bg-[#bd0a0a]/10'
+                      }`}>
+                        {isPaymentLike ? <Wallet size={16} className="text-emerald-400" />
+                          : isReturn ? <RotateCcw size={16} className="text-red-400" />
+                          : <Package size={16} className="text-[#bd0a0a]" />}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-white text-sm font-medium flex items-center gap-1.5 flex-wrap">
+                          {label}
+                          {r.isManual && (
+                            <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 font-bold tracking-wide">MANUAL</span>
+                          )}
+                        </p>
+                        <p className="text-[#6b7280] text-xs mt-0.5">
+                          {r.at ? format(new Date(r.at), 'dd MMM yyyy, hh:mm a') : '-'}
+                          {t?.type === 'payment' && ` · ${modeLabel(t.mode)}${t.by ? ` · by ${t.by}` : ''}`}
+                          {!isPaymentLike && !r.isManual && t && ` · ${t.qty} cop${t.qty === 1 ? 'y' : 'ies'}`}
+                        </p>
+                        {t?.notes && <p className="text-[#4b5563] text-xs mt-0.5">{t.notes}</p>}
+                        <p className="text-[#6b7280] text-[11px] mt-1">
+                          Balance: <span className={`font-semibold ${bal.side === 'Cr' ? 'text-emerald-400' : 'text-[#f0a500]'}`}>₹{bal.amount} {bal.side}</span>
+                        </p>
+                      </div>
+                      <p className={`text-sm font-bold flex-shrink-0 ${
+                        isPaymentLike ? 'text-emerald-400' : isReturn ? 'text-red-400' : 'text-[#f0a500]'
+                      }`}>
+                        {isPaymentLike ? '+' : isReturn ? '−' : ''}₹{Math.round(Math.abs(amountVal)).toLocaleString('en-IN')}
+                      </p>
+                      {t?.type === 'payment' && isAdmin && (
+                        <button onClick={() => setPaymentModal(t)}
+                          className="text-[#4b5563] hover:text-white p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0" title="Edit payment">
+                          <Pencil size={13} />
+                        </button>
                       )}
-                    </p>
-                    <p className="text-[#6b7280] text-xs mt-0.5">
-                      {format(new Date(t.at), 'dd MMM yyyy, hh:mm a')}
-                      {t.type === 'payment' && ` · ${modeLabel(t.mode)}${t.by ? ` · by ${t.by}` : ''}`}
-                      {!isPaymentLike && !t.isManual && ` · ${t.qty} cop${t.qty === 1 ? 'y' : 'ies'}`}
-                    </p>
-                    {t.notes && <p className="text-[#4b5563] text-xs mt-0.5">{t.notes}</p>}
-                  </div>
-                  <p className={`text-sm font-bold flex-shrink-0 ${
-                    isPaymentLike ? 'text-emerald-400' : isReturn ? 'text-red-400' : 'text-[#f0a500]'
-                  }`}>
-                    {isPaymentLike ? '+' : isReturn ? '−' : ''}₹{Math.round(Math.abs(amountVal)).toLocaleString('en-IN')}
-                  </p>
-                  {t.type === 'payment' && isAdmin && (
-                    <button onClick={() => setPaymentModal(t)}
-                      className="text-[#4b5563] hover:text-white p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0" title="Edit payment">
-                      <Pencil size={13} />
-                    </button>
-                  )}
-                  {t.isManual && ledgerAccess === 'edit' && (
-                    <>
-                      <button onClick={() => setManualModal(t)}
-                        className="text-[#4b5563] hover:text-white p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0" title="Edit manual entry">
-                        <Pencil size={13} />
-                      </button>
-                      <button onClick={() => handleDeleteManualEntry(t)}
-                        className="text-[#4b5563] hover:text-red-400 p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0" title="Delete manual entry">
-                        <Trash2 size={13} />
-                      </button>
-                    </>
-                  )}
-                </div>
-              )
-            })}
-          </div>
+                      {r.isManual && ledgerAccess === 'edit' && (
+                        <>
+                          <button onClick={() => setManualModal(t)}
+                            className="text-[#4b5563] hover:text-white p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0" title="Edit manual entry">
+                            <Pencil size={13} />
+                          </button>
+                          <button onClick={() => handleDeleteManualEntry(t)}
+                            className="text-[#4b5563] hover:text-red-400 p-1.5 rounded-lg hover:bg-[#2a2a45] transition-all flex-shrink-0" title="Delete manual entry">
+                            <Trash2 size={13} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </Fragment>
+                )
+              })}
+            </div>
+          </>
         )}
       </div>
 
