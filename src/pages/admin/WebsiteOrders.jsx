@@ -120,6 +120,15 @@ function bookLanguage(line, bookMediumMap) {
   if (suffixMatch) {
     return MEDIUM_LABEL[suffixMatch[1].toLowerCase()] || null
   }
+  // Many checkout lines spell the medium out as a plain word instead of a
+  // parenthesized suffix — "MP ki Geeta — Hindi Medium", "MPPSC Prelims
+  // Hindi Medium Book Set". That's still Latin-script text, so without this
+  // check it falls through to script detection below and gets misread as
+  // English even though the line is explicitly labeled Hindi.
+  const wordMatch = line.match(/\b(Hindi|English|Both)\b/i)
+  if (wordMatch) {
+    return MEDIUM_LABEL[wordMatch[1].toLowerCase()] || null
+  }
   const mediums = bookMediumMap?.get(normalizeTitle(line))
   if (mediums && mediums.size === 1) {
     return MEDIUM_LABEL[[...mediums][0]] || null
