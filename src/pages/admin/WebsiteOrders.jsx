@@ -11,6 +11,16 @@ function safeFormat(dateStr, fmt) {
   return isNaN(d.getTime()) ? '—' : format(d, fmt)
 }
 
+// order_date/created_at come back as UTC timestamptz strings — slicing the
+// raw string truncates in UTC, which in IST (UTC+5:30) shifts anything from
+// 00:00-05:29 local into the previous calendar day. Convert to a real local
+// Date first so "Today" and date-range filters match the admin's calendar day.
+function safeLocalDate(dateStr) {
+  if (!dateStr) return null
+  const d = new Date(dateStr)
+  return isNaN(d.getTime()) ? null : format(d, 'yyyy-MM-dd')
+}
+
 const MEDIUM_LABEL = { hindi: 'Hindi', english: 'English', both: 'Both' }
 
 function normalizeTitle(line) {
@@ -117,6 +127,13 @@ function bookLanguage(line, bookMediumMap) {
   // No unique match in the books table (new/renamed title, or same title used
   // for both mediums) — fall back to script detection on the line itself.
   return /[ऀ-ॿ]/.test(line) ? 'Hindi' : 'English'
+}
+
+function orderLanguages(order, bookMediumMap) {
+  if (order.books_ordered) {
+    return new Set(order.books_ordered.split('\n').filter(Boolean).map(line => bookLanguage(line, bookMediumMap)))
+  }
+  return order.product_name ? new Set([bookLanguage(order.product_name, bookMediumMap)]) : new Set()
 }
 
 function LanguageBadge({ lang }) {
@@ -433,13 +450,14 @@ export default function WebsiteOrders() {
   const [deleteConfirm, setDeleteConfirm] = useState(null)
   const [editingOrder, setEditingOrder] = useState(null)
 
-  const today = new Date().toISOString().slice(0, 10)
+  const today = format(new Date(), 'yyyy-MM-dd')
   const [dateFrom, setDateFrom] = useState(today)
   const [dateTo, setDateTo] = useState(today)
   const [showAll, setShowAll] = useState(true)
   const [examFilter, setExamFilter] = useState('all')
   const [bookFilter, setBookFilter] = useState('all')
   const [productFilter, setProductFilter] = useState('all')
+  const [languageFilter, setLanguageFilter] = useState('all')
 
   async function fetchOrders() {
     setLoading(true)
@@ -556,13 +574,14 @@ export default function WebsiteOrders() {
   const filtered = useMemo(() => {
     const list = orders.filter(o => {
       if (!showAll) {
-        const d = (o.order_date || o.created_at || '').slice(0, 10)
-        if (dateFrom && d < dateFrom) return false
-        if (dateTo && d > dateTo) return false
+        const d = safeLocalDate(o.order_date || o.created_at)
+        if (dateFrom && (!d || d < dateFrom)) return false
+        if (dateTo && (!d || d > dateTo)) return false
       }
       if (examFilter !== 'all' && !orderExamLevels(o, titleExamEntries, examOptions).has(examFilter)) return false
       if (bookFilter !== 'all' && !orderContainsBook(o, bookFilter)) return false
       if (productFilter !== 'all' && o.product_name !== productFilter) return false
+      if (languageFilter !== 'all' && !orderLanguages(o, bookMediumMap).has(languageFilter)) return false
       const q = search.trim().toLowerCase()
       if (!q) return true
       return (
@@ -580,7 +599,7 @@ export default function WebsiteOrders() {
       if (stageDiff !== 0) return stageDiff
       return new Date(b.order_date || 0) - new Date(a.order_date || 0)
     })
-  }, [orders, search, dateFrom, dateTo, showAll, examFilter, bookFilter, productFilter, titleExamEntries, examOptions])
+  }, [orders, search, dateFrom, dateTo, showAll, examFilter, bookFilter, productFilter, languageFilter, titleExamEntries, examOptions, bookMediumMap])
 
   const totalRevenue = filtered.reduce((s, o) => s + (parseFloat(o.amount) || 0), 0)
   const newCount = filtered.filter(o => !o.shipped).length
@@ -643,6 +662,15 @@ export default function WebsiteOrders() {
             ))}
           </div>
         )}
+        <div className="flex flex-wrap gap-1.5 items-center">
+          <span className="text-[#6b7280] text-xs">Language</span>
+          {['all', 'Hindi', 'English', 'Both'].map(l => (
+            <button key={l} onClick={() => setLanguageFilter(l)}
+              className={`px-3 py-1 rounded-full text-xs font-medium border transition-all ${languageFilter === l ? 'bg-[#bd0a0a] border-[#bd0a0a] text-white' : 'bg-[#1a1a2e] border-[#2a2a45] text-[#9ca3af] hover:text-white hover:border-[#bd0a0a]'}`}>
+              {l === 'all' ? 'All' : l}
+            </button>
+          ))}
+        </div>
         <select value={bookFilter} onChange={e => setBookFilter(e.target.value)}
           className="bg-[#1a1a2e] border border-[#2a2a45] rounded-lg px-3 py-2 text-white text-xs focus:outline-none focus:border-[#bd0a0a] max-w-[220px]">
           <option value="all">All Books</option>
@@ -653,8 +681,8 @@ export default function WebsiteOrders() {
           <option value="all">All Bundles / Products</option>
           {productOptions.map(p => <option key={p} value={p}>{p}</option>)}
         </select>
-        {(examFilter !== 'all' || bookFilter !== 'all' || productFilter !== 'all') && (
-          <button onClick={() => { setExamFilter('all'); setBookFilter('all'); setProductFilter('all') }}
+        {(examFilter !== 'all' || bookFilter !== 'all' || productFilter !== 'all' || languageFilter !== 'all') && (
+          <button onClick={() => { setExamFilter('all'); setBookFilter('all'); setProductFilter('all'); setLanguageFilter('all') }}
             className="text-xs text-[#6b7280] hover:text-white underline">
             Clear filters
           </button>
@@ -686,10 +714,7 @@ export default function WebsiteOrders() {
                   </div>
                   <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                     <p className="text-[#9ca3af] text-xs truncate">{o.product_name}</p>
-                    {o.books_ordered && (() => {
-                      const langs = new Set(o.books_ordered.split('\n').filter(Boolean).map(line => bookLanguage(line, bookMediumMap)))
-                      return [...langs].map(lang => <LanguageBadge key={lang} lang={lang} />)
-                    })()}
+                    {[...orderLanguages(o, bookMediumMap)].map(lang => <LanguageBadge key={lang} lang={lang} />)}
                   </div>
                   <div className="flex items-center gap-3 mt-1 flex-wrap">
                     {o.phone && <span className="text-[#6b7280] text-xs flex items-center gap-1"><Phone size={10} />{o.phone}</span>}
