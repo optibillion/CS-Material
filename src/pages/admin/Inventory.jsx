@@ -84,6 +84,12 @@ function AddBatchModal({ open, onClose, onSave, allBooks, stock, preBook }) {
         const soldQty        = (salesData||[]).reduce((s, r) => s + (r.qty||1), 0)
         const issuedQty      = (issuancesData||[]).length
         const allottedQty    = (allotmentsData||[]).reduce((s, r) => s + (r.qty||0), 0)
+        // allottedQty above is already net (returns are stored as negative
+        // qty rows, so they net out correctly in the stock math on their
+        // own) — allottedReturned is pulled out purely for display, so the
+        // gross given vs. gross returned is visible instead of hidden
+        // inside the net number.
+        const allottedReturned = (allotmentsData||[]).filter(r => (r.qty||0) < 0).reduce((s, r) => s - r.qty, 0)
         const internalQty    = (internalData||[]).reduce((s, r) => s + (r.qty||1), 0)
         const correctionNet  = (correctionsData||[]).reduce((s, r) => s + (r.delta||0), 0)
         const totalDeduct    = soldQty + issuedQty + allottedQty + internalQty
@@ -93,7 +99,7 @@ function AddBatchModal({ open, onClose, onSave, allBooks, stock, preBook }) {
         const driftCaught    = finalAvail - plainAddAvail
         return {
           book, qty: item.qty, note: item.note, existingEntry,
-          deductInfo: { soldQty, issuedQty, allottedQty, internalQty, correctionNet, totalDeduct, finalAvail, driftCaught },
+          deductInfo: { soldQty, issuedQty, allottedQty, allottedReturned, internalQty, correctionNet, totalDeduct, finalAvail, driftCaught },
           prevSafe,
         }
       }))
@@ -281,8 +287,8 @@ function AddBatchModal({ open, onClose, onSave, allBooks, stock, preBook }) {
                   <p className="text-red-400 text-xs font-semibold uppercase tracking-wide">
                     {item.existingEntry ? 'Reconciled against full ledger' : 'First entry — auto-reconciled'}
                   </p>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {[['Issued', item.deductInfo.issuedQty], ['Sold', item.deductInfo.soldQty], ['Allotted', item.deductInfo.allottedQty], ['Internal', item.deductInfo.internalQty]].map(([label, val]) => (
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {[['Issued', item.deductInfo.issuedQty], ['Sold', item.deductInfo.soldQty], ['Allotted', item.deductInfo.allottedQty], ['Allot. Returns', item.deductInfo.allottedReturned], ['Internal', item.deductInfo.internalQty]].map(([label, val]) => (
                       <div key={label} className="bg-[#1a1a2e] border border-[#2a2a45] rounded-lg py-2 text-center">
                         <p className="text-white font-semibold text-sm">{val}</p>
                         <p className="text-[#6b7280] text-xs">{label}</p>
@@ -394,6 +400,7 @@ const DRILL_META = {
   PREV_ISSUANCE: { label: 'Prev. Issuances', cls: 'text-[#f0a500]', badge: 'bg-[#f0a500]/20 text-[#f0a500] border-[#f0a500]/30' },
   SALE:          { label: 'Sales',          cls: 'text-violet-400', badge: 'bg-purple-500/20 text-purple-400 border-purple-500/30' },
   ALLOTMENT:     { label: 'Allotments',     cls: 'text-orange-400', badge: 'bg-orange-500/20 text-orange-400 border-orange-500/30' },
+  ALLOTMENT_RETURN: { label: 'Allotment Returns', cls: 'text-teal-400', badge: 'bg-teal-500/20 text-teal-400 border-teal-500/30' },
   INTERNAL:      { label: 'Internal',       cls: 'text-cyan-400',   badge: 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30' },
 }
 
@@ -464,13 +471,20 @@ function BookHistoryModal({ open, onClose, bookId, bookTitle, availableQty, tota
       const issued = (iss||[]).filter(i => !i.is_previous_issuance && !i.is_reversed).length
       const prevIssued = (iss||[]).filter(i => i.is_previous_issuance).length
       const allotted = (all||[]).reduce((s, r) => s + (r.qty||0), 0)
+      // allotted above is already net — returns are stored as negative qty
+      // rows on the same table, so they net out of the stock math on their
+      // own. allottedReturned/allottedGiven are pulled out only so the
+      // gross given vs. gross returned is visible, instead of only ever
+      // showing the net.
+      const allottedReturned = (all||[]).filter(r => (r.qty||0) < 0).reduce((s, r) => s - r.qty, 0)
+      const allottedGiven = (all||[]).filter(r => (r.qty||0) > 0).reduce((s, r) => s + r.qty, 0)
       const internalDeducted = (internal||[]).filter(r => r.stock_deducted).reduce((s, r) => s + (r.qty||1), 0)
       const internalNotDeducted = (internal||[]).filter(r => !r.stock_deducted).reduce((s, r) => s + (r.qty||1), 0)
       const correctionsNet = (corrections||[]).reduce((s, c) => s + (c.delta||0), 0)
       const totalOut = sold + issued + allotted + internalDeducted
       const expected = (totalQty||0) - totalOut + correctionsNet
       setStats({
-        issued, prevIssued, sold, allotted,
+        issued, prevIssued, sold, allotted, allottedReturned, allottedGiven,
         internal: internalDeducted, internalNotDeducted,
         totalOut, correctionsNet, expected,
         mismatch: (availableQty ?? 0) - expected,
@@ -539,7 +553,15 @@ function BookHistoryModal({ open, onClose, bookId, bookTitle, availableQty, tota
     return out
   })()
 
-  const drillItems = drillCat ? movements.filter(m => m.type === drillCat) : []
+  // ALLOTMENT_RETURN isn't a stored movement type — returns live as
+  // negative-qty rows inside the same ALLOTMENT records (that's what lets
+  // them net out of the stock math automatically). Drilling into "returns"
+  // just filters the same ALLOTMENT movements down to the negative ones.
+  const drillItems = drillCat
+    ? (drillCat === 'ALLOTMENT_RETURN'
+        ? movements.filter(m => m.type === 'ALLOTMENT' && m.qty < 0)
+        : movements.filter(m => m.type === drillCat))
+    : []
   const isNegativeNow = (availableQty ?? 0) < 0
 
   if (!open) return null
@@ -610,12 +632,13 @@ function BookHistoryModal({ open, onClose, bookId, bookTitle, availableQty, tota
         {/* Main view: totals strip + full history */}
         {!drillCat && (<>
           {!loading && stats && (
-            <div className="grid grid-cols-5 divide-x divide-[#2a2a45] border-b border-[#2a2a45] flex-shrink-0">
+            <div className="grid grid-cols-3 divide-x divide-y divide-[#2a2a45] border-b border-[#2a2a45] flex-shrink-0">
               {[
                 { cat: 'ISSUANCE',      label: 'Issuances',   value: stats.issued,     cls: 'text-red-400' },
                 { cat: 'PREV_ISSUANCE', label: 'Prev. Issue', value: stats.prevIssued, cls: 'text-[#f0a500]' },
                 { cat: 'SALE',          label: 'Sales',        value: stats.sold,       cls: 'text-violet-400' },
                 { cat: 'ALLOTMENT',     label: 'Allotted',     value: stats.allotted,   cls: 'text-orange-400' },
+                { cat: 'ALLOTMENT_RETURN', label: 'Allot. Returns', value: stats.allottedReturned, cls: 'text-teal-400' },
                 { cat: 'INTERNAL',      label: 'Internal',     value: stats.internal,   cls: 'text-cyan-400' },
               ].map(item => (
                 <button key={item.cat} onClick={() => setDrillCat(item.cat)}

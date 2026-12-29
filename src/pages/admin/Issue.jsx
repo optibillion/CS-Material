@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { supabase, generateStudentId, adjustStock } from '../../lib/supabase'
+import { supabase, generateStudentId } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
 import { Search, Package, Check, UserPlus, Printer, ShoppingBag, Languages, History } from 'lucide-react'
 import { logAction } from '../../lib/audit'
@@ -283,9 +283,11 @@ export default function AdminIssue() {
           ...regularToIssue.map(book_id => ({ student_id: selectedStudent.id, book_id, issued_by: profile?.id, issued_at: now, is_reversed: false, is_previous_issuance: false })),
           ...previousToIssue.map(book_id => ({ student_id: selectedStudent.id, book_id, issued_by: profile?.id, issued_at: now, is_reversed: false, is_previous_issuance: true })),
         ]
+        // Stock deduction now happens atomically inside the DB via the
+        // issuances_stock_apply trigger, in the SAME transaction as this
+        // insert (see make_stock_writes_atomic_with_triggers.sql).
         const { error } = await supabase.from('issuances').insert(rows)
         if (error) { toast.error('Failed to record issuances'); setLoading(false); return }
-        await Promise.all(regularToIssue.map(bookId => adjustStock(bookId, -1)))
       }
     }
     if (wantsBag) {

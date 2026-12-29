@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { supabase, uploadStudentPhoto, adjustStock } from '../../lib/supabase'
+import { supabase, uploadStudentPhoto } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
 import { ArrowLeft, BookOpen, RotateCcw, Edit, Send, ShoppingBag, UserX, UserCheck, Camera, Upload } from 'lucide-react'
 import { format } from 'date-fns'
@@ -279,10 +279,8 @@ export default function StudentDetail() {
       toast.error('Already reversed — stock not changed again')
       setReversing(null); fetchAll(); return
     }
-    // a previous issuance never deducted stock when it was recorded (it's a
-    // historical note, not a real dispatch) — crediting it back here would
-    // add a phantom +1 to a book that was never actually taken out
-    if (!reversing.is_previous_issuance) await adjustStock(reversing.book_id, 1)
+    // Stock credit-back now happens atomically inside the DB via the
+    // issuances_stock_apply trigger (see make_stock_writes_atomic_with_triggers.sql).
     toast.success('Reversed')
     logAction('ISSUANCE_REVERSED', `${reversing.books?.title} from ${student.name} (${student.student_id}) — Reason: ${reason}`)
     setReversing(null); fetchAll()

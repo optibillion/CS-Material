@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from 'react'
-import { supabase, adjustStock } from '../../lib/supabase'
+import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
@@ -152,9 +152,12 @@ export default function IssuerSales() {
       remark: i === 0 ? (remark.trim() || null) : null,
       unit_mrp: effectiveMrp(priceHistory, b.id, new Date(now)),
     }))
+    // Stock deduction now happens atomically inside the DB via the
+    // sales_stock_apply trigger, in the SAME transaction as this insert —
+    // if the stock write fails, this insert fails too (see
+    // make_stock_writes_atomic_with_triggers.sql).
     const { error } = await supabase.from('sales').insert(saleRows)
     if (error) { toast.error('Failed to record sale'); setSubmitting(false); return }
-    await Promise.all(selectedBooks.map(b => adjustStock(b.id, -(parseInt(b.qty) || 1))))
     const summary = selectedBooks.map(b => `${books.find(bk => bk.id === b.id)?.title} x${b.qty}`).join(', ')
     logAction('SALE_RECORDED', `${buyerName.trim()} (${buyerPhone || 'no phone'}) — ${summary} — ₹${total.toFixed(0)}`)
     toast.success(`Sale recorded — ${selectedBooks.length} book(s) sold to ${buyerName}`)
@@ -187,11 +190,9 @@ export default function IssuerSales() {
         .in('id', txn.ids).eq('is_returned', false).select('id')
       if (error) { toast.error('Failed'); return }
       if (!data || data.length === 0) { toast.error('Already returned'); fetchData(); return }
-      // restore stock only for the rows this call actually just flipped —
-      // this page previously never credited stock back on a return at all
-      const flippedIds = new Set(data.map(d => d.id))
-      const toRestore = txn.ids.map((id, i) => ({ id, book: txn.books[i] })).filter(x => flippedIds.has(x.id)).map(x => x.book)
-      await Promise.all(toRestore.map(b => adjustStock(b.book_id, b.qty || 1)))
+      // Stock credit-back now happens atomically inside the DB via the
+      // sales_stock_apply trigger, firing on this same UPDATE (see
+      // make_stock_writes_atomic_with_triggers.sql).
       toast.success('Sale marked as returned')
       logAction('SALE_RETURNED', `${txn.books.map(b => b.title).join(', ')} — ${txn.buyer_name} (${txn.buyer_phone || 'no phone'})`)
       fetchData()

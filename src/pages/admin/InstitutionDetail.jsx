@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
-import { supabase, adjustStock } from '../../lib/supabase'
+import { supabase } from '../../lib/supabase'
 import { useRealtime } from '../../hooks/useRealtime'
 import { useAuthStore } from '../../store/authStore'
 import { ArrowLeft, Building2, MapPin, Phone, Pencil, BookOpen, Package, FileDown, X, Download, Loader2, RotateCcw, CalendarDays, ArrowLeftRight, Search, Percent, FileText } from 'lucide-react'
@@ -563,10 +563,13 @@ export default function InstitutionDetail() {
       }
     })
 
+    // Stock credit-back now happens atomically inside the DB via the
+    // allotments_stock_apply trigger, in the SAME transaction as this
+    // insert — qty is already negative on a return row, so the trigger's
+    // blanket "-qty" rule credits stock back correctly (see
+    // make_stock_writes_atomic_with_triggers.sql).
     const { error } = await supabase.from('allotments').insert(rows)
     if (error) { toast.error('Failed to record return — has add_allotment_returns.sql been run in Supabase?'); setTakeBackSubmitting(false); return }
-
-    await Promise.all(Object.entries(stockDeltaByBook).map(([bookId, delta]) => adjustStock(bookId, delta)))
 
     const bookList = Object.entries(stockDeltaByBook).map(([bookId, qty]) => {
       const info = bookTotals[bookId]
@@ -672,6 +675,12 @@ export default function InstitutionDetail() {
     }
 
     const newQty = batch.is_reversal ? -newMag : newMag
+    // Stock adjustment now happens atomically inside the DB via the
+    // allotments_stock_apply trigger, in the SAME transaction as this
+    // update: it undoes the old qty's effect and applies the new qty's
+    // effect on this book (see make_stock_writes_atomic_with_triggers.sql).
+    // stockDelta below is only recomputed for the success message — it is
+    // not sent anywhere, just describes what the trigger already did.
     const { error } = await supabase
       .from('allotments')
       .update({ qty: newQty })
@@ -680,13 +689,10 @@ export default function InstitutionDetail() {
       .eq('book_id', editQty.bookId)
     if (error) { toast.error('Failed to update quantity'); return }
 
-    // stock delta: issuance qty increase deducts more stock; reversal qty
-    // increase (more copies returned) adds stock back — opposite directions.
-    // Allowed to go negative, same as every other stock change, instead of
-    // floored at 0 and hiding a shortfall.
+    // issuance qty increase deducts more stock; reversal qty increase
+    // (more copies returned) adds stock back — opposite directions.
     const diffMag = newMag - oldMag
     const stockDelta = batch.is_reversal ? diffMag : -diffMag
-    if (stockDelta !== 0) await adjustStock(editQty.bookId, stockDelta)
 
     const lvl = [book.exam_level, book.unit, book.part].filter(Boolean).join(' › ')
     const label = batch.is_reversal ? 'return qty' : 'qty'
@@ -732,19 +738,11 @@ export default function InstitutionDetail() {
       .eq('book_id', changeBookModal.bookId)
     if (error) { toast.error('Failed to change book'); setChangingBook(false); return }
 
-    // old book's stock adjustment: issuance restores it (it's no longer
-    // deducted); reversal removes it (the return credit no longer applies).
-    // Allowed to go negative — same shortfall-stays-visible rule as every
-    // other stock change, rather than quietly floored at 0.
-    await adjustStock(changeBookModal.bookId, isReversal ? -qty : qty)
-
-    if (isReversal) {
-      // the new book is what actually came back — credit its stock directly
-      await adjustStock(changeBookTarget, qty)
-    } else {
-      // deduct stock for the new book
-      await adjustStock(changeBookTarget, -qty)
-    }
+    // Stock adjustment for both the old book (credited back — its original
+    // effect undone) and the new book (the row's effect reapplied under
+    // its new book_id) now happens atomically inside the DB via the
+    // allotments_stock_apply trigger, in the SAME transaction as this
+    // update (see make_stock_writes_atomic_with_triggers.sql).
 
     const oldLvl = [oldBook.exam_level, oldBook.unit, oldBook.part].filter(Boolean).join(' › ')
     const newLvl = [newBook.exam_level, newBook.unit, newBook.part].filter(Boolean).join(' › ')
@@ -791,10 +789,11 @@ export default function InstitutionDetail() {
       unit_mrp: effectiveMrp(priceHistory, b.id, new Date(issuedAt)),
       stock_deducted: true,
     }))
+    // Stock deduction now happens atomically inside the DB via the
+    // allotments_stock_apply trigger, in the SAME transaction as this
+    // insert (see make_stock_writes_atomic_with_triggers.sql).
     const { error } = await supabase.from('allotments').insert(rows)
     if (error) { toast.error('Failed to record allotment'); setSubmitting(false); return }
-
-    await Promise.all(selectedBooks.map(b => adjustStock(b.id, -parseInt(qtyMap[b.id]))))
 
     const bookList = selectedBooks.map(b => {
       const lvl = [b.exam_level, b.unit, b.part].filter(Boolean).join(' › ')

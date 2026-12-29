@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from 'react'
-import { supabase, adjustStock } from '../../lib/supabase'
+import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
 import { logAction } from '../../lib/audit'
 import { Boxes, UserCheck, Building2, Plus, X, Check, Search, Trash2 } from 'lucide-react'
@@ -321,11 +321,11 @@ export default function Internal() {
       issued_by: profile?.id,
       issued_at: now,
     }))
+    // Stock deduction (when deduct=true) now happens atomically inside the
+    // DB via the internal_issuances_stock_apply trigger, in the SAME
+    // transaction as this insert (see make_stock_writes_atomic_with_triggers.sql).
     const { error } = await supabase.from('internal_issuances').insert(rows)
     if (error) { toast.error('Failed to record issuance'); return }
-    if (deduct) {
-      await Promise.all(selectedBooks.map(b => adjustStock(b.id, -(parseInt(b.qty) || 1))))
-    }
     const summary = selectedBooks.map(b => `${books.find(bk => bk.id === b.id)?.title} x${b.qty}`).join(', ')
     logAction('INTERNAL_ISSUANCE', `${TYPE_META[recipientType].label}: ${name} — ${summary}${deduct ? '' : ' (stock not deducted)'}`)
     toast.success(`Issued to ${name}`)
@@ -336,16 +336,14 @@ export default function Internal() {
     if (undoingKeys.has(txn.key)) return
     setUndoingKeys(prev => new Set(prev).add(txn.key))
     try {
-      // .select() back the deleted ids so a double-click (second call finds
-      // nothing left to delete) can't credit stock a second time for rows
-      // that are already gone
-      const { data, error } = await supabase.from('internal_issuances').delete().in('id', txn.ids).select('id')
+      // Stock credit-back (when the deleted row had stock_deducted=true)
+      // now happens atomically inside the DB via the
+      // internal_issuances_stock_apply trigger, firing on this same DELETE
+      // (see make_stock_writes_atomic_with_triggers.sql) — a double-click
+      // that finds nothing left to delete simply deletes 0 rows, so the
+      // trigger has nothing to fire on and can't double-credit.
+      const { error } = await supabase.from('internal_issuances').delete().in('id', txn.ids).select('id')
       if (error) { toast.error('Failed to remove'); return }
-      if (txn.stock_deducted && data && data.length > 0) {
-        const deletedIds = new Set(data.map(d => d.id))
-        const toRestore = txn.ids.map((id, i) => ({ id, book: txn.books[i] })).filter(x => deletedIds.has(x.id)).map(x => x.book)
-        await Promise.all(toRestore.map(b => adjustStock(b.book_id, b.qty)))
-      }
       logAction('INTERNAL_ISSUANCE_REMOVED', `${TYPE_META[txn.recipient_type].label}: ${txn.recipient_name}`)
       toast.success(`Removed record for ${txn.recipient_name}`)
       fetchAll()

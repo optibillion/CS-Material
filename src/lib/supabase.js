@@ -57,8 +57,12 @@ export async function adjustStock(bookId, delta) {
     console.warn('adjustStock failed:', error.message)
     // Surfaced loudly on purpose — a swallowed failure here is exactly how
     // stock.available_qty silently drifted from the real transaction log
-    // in the past (the action itself still records fine, only the stock
-    // count silently stops matching reality).
+    // in the past (the action itself still recorded fine while only the
+    // stock count silently stopped matching reality). Throwing — instead
+    // of only toasting and returning — stops the caller from running the
+    // rest of its success path (success toast, form reset, etc.) as if
+    // the stock count actually moved when it didn't.
     toast.error(`Stock count did not update (${error.message}) — run the full_stock_reconciliation.sql audit`, { duration: 8000 })
+    throw error
   }
 }

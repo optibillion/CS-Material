@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from 'react'
-import { supabase, adjustStock } from '../../lib/supabase'
+import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
 import { Search, RotateCcw, ShoppingCart, Check, Plus, Package, Receipt } from 'lucide-react'
 import toast from 'react-hot-toast'
@@ -96,13 +96,11 @@ export default function Sales() {
         .in('id', txn.ids).eq('is_returned', false).select('id')
       if (error) { toast.error('Failed'); return }
       if (!data || data.length === 0) { toast.error('Already returned'); fetchSales(); return }
-      // Restore stock only for the rows this call actually just flipped —
-      // cross-referenced against the DB's response, not local is_returned
-      // state, so a return that happened from another session in between
-      // can't cause a double-credit here
-      const flippedIds = new Set(data.map(d => d.id))
-      const toRestore = txn.ids.map((id, i) => ({ id, book: txn.books[i] })).filter(x => flippedIds.has(x.id)).map(x => x.book)
-      await Promise.all(toRestore.map(b => adjustStock(b.book_id, b.qty || 1)))
+      // Stock credit-back now happens atomically inside the DB via the
+      // sales_stock_apply trigger, firing on this same UPDATE (see
+      // make_stock_writes_atomic_with_triggers.sql) — it only fires for
+      // rows that actually flip is_returned false→true, so a return that
+      // already happened from another session can't double-credit here.
       toast.success('Sale marked as returned')
       logAction('SALE_RETURNED', `${txn.books.map(b => b.title).join(', ')} — ${txn.buyer_name} (${txn.buyer_phone || 'no phone'})`)
       fetchSales(); fetchSalesStats(); fetchAllTimeCount()
@@ -172,9 +170,12 @@ export default function Sales() {
       payment_mode: paymentMode,
       unit_mrp: effectiveMrp(priceHistory, b.id, new Date(now)),
     }))
+    // Stock deduction now happens atomically inside the DB via the
+    // sales_stock_apply trigger, in the SAME transaction as this insert —
+    // if the stock write fails, this insert fails too, so `error` below
+    // already covers that case (see make_stock_writes_atomic_with_triggers.sql).
     const { error } = await supabase.from('sales').insert(saleRows)
     if (error) { toast.error('Failed to record sale'); setRecording(false); return }
-    await Promise.all(selectedBooks.map(b => adjustStock(b.id, -(parseInt(b.qty) || 1))))
     const summary = selectedBooks.map(b => `${books.find(bk => bk.id === b.id)?.title} x${b.qty}`).join(', ')
     logAction('SALE_RECORDED', `${buyerName.trim()} (${buyerPhone || 'no phone'}) — ${summary} — ₹${total.toFixed(0)}`)
     toast.success(`Sale recorded — ${selectedBooks.length} book(s)`)

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { supabase, adjustStock } from '../../lib/supabase'
+import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../store/authStore'
 import { Search, RotateCcw } from 'lucide-react'
 import toast from 'react-hot-toast'
@@ -57,10 +57,10 @@ export default function Issuances() {
       toast.error('Already reversed — stock not changed again')
       setReversing(null); fetchIssuances(); return
     }
-    // a previous issuance never deducted stock when recorded (it's a
-    // historical note, not a real dispatch) — only credit stock back for
-    // a regular issuance that actually took a copy out
-    if (!reversing.is_previous_issuance) await adjustStock(reversing.book_id, 1)
+    // Stock credit-back now happens atomically inside the DB via the
+    // issuances_stock_apply trigger (see make_stock_writes_atomic_with_triggers.sql)
+    // — it fires on this same UPDATE and rolls the whole thing back together
+    // if the stock write fails, instead of two separate client-side calls.
     toast.success('Issuance reversed')
     setReversing(null); fetchIssuances()
   }
