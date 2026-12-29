@@ -109,6 +109,7 @@ export default function Reports() {
   const [allotments, setAllotments] = useState([])
   const [websiteOrders, setWebsiteOrders] = useState([])
   const [books, setBooks] = useState([])
+  const [stock, setStock] = useState([])
   const [studentCount, setStudentCount] = useState(0)
   const [loading, setLoading] = useState(true)
 
@@ -117,6 +118,8 @@ export default function Reports() {
   const [examFilter, setExamFilter] = useState('all')
   const [mediumFilter, setMediumFilter] = useState('all')
   const [bookFilter, setBookFilter] = useState('all')
+  const [distributorFilter, setDistributorFilter] = useState('all')
+  const [institutions, setInstitutions] = useState([])
   const [tab, setTab] = useState('overall')
 
   useEffect(() => { fetchAll() }, [])
@@ -141,7 +144,7 @@ export default function Reports() {
 
   async function fetchAll() {
     setLoading(true)
-    const [i, s, a, w, b, { count: sc }] = await Promise.all([
+    const [i, s, a, w, b, st, inst, { count: sc }] = await Promise.all([
       fetchAllRows(() => supabase.from('issuances')
         .select('*, students(name, student_id), books(id, title, exam_level, medium), users!issuances_issued_by_fkey(name)')
         .order('issued_at', { ascending: false })),
@@ -153,6 +156,8 @@ export default function Reports() {
         .order('allotted_at', { ascending: false })),
       fetchAllRows(() => supabase.from('website_orders').select('*').order('order_date', { ascending: false })),
       supabase.from('books').select('id, title, exam_level, medium').then(r => r.data || []),
+      supabase.from('stock').select('book_id, total_qty, available_qty').then(r => r.data || []),
+      supabase.from('institutions').select('id, name').order('name').then(r => r.data || []),
       supabase.from('students').select('*', { count: 'exact', head: true })
     ])
     setIssuances(i || [])
@@ -160,6 +165,8 @@ export default function Reports() {
     setAllotments(a || [])
     setWebsiteOrders(w || [])
     setBooks(b || [])
+    setStock(st || [])
+    setInstitutions(inst || [])
     setStudentCount(sc || 0)
     setLoading(false)
   }
@@ -177,6 +184,29 @@ export default function Reports() {
   useEffect(() => {
     if (bookFilter !== 'all' && !bookOptions.some(b => b.id === bookFilter)) setBookFilter('all')
   }, [bookOptions, bookFilter])
+
+  // Current live stock per book — summed in case a book ever has more than
+  // one stock row (same assumption full_stock_reconciliation.sql makes).
+  const stockByBook = useMemo(() => {
+    const map = {}
+    for (const s of stock) {
+      if (!map[s.book_id]) map[s.book_id] = { available: 0, total: 0 }
+      map[s.book_id].available += s.available_qty || 0
+      map[s.book_id].total += s.total_qty || 0
+    }
+    return map
+  }, [stock])
+
+  // Same exam/medium/book filters, applied directly to a book row (used for
+  // the current-stock summary, which isn't tied to any transaction table).
+  const booksInScope = useMemo(() => books.filter(b =>
+    (examFilter === 'all' || b.exam_level === examFilter) &&
+    (mediumFilter === 'all' || b.medium === mediumFilter) &&
+    (bookFilter === 'all' || b.id === bookFilter)
+  ), [books, examFilter, mediumFilter, bookFilter])
+
+  const stockAvailable = booksInScope.reduce((sum, b) => sum + (stockByBook[b.id]?.available || 0), 0)
+  const stockTotalReceived = booksInScope.reduce((sum, b) => sum + (stockByBook[b.id]?.total || 0), 0)
 
   function inDateRange(dateStr) {
     const date = new Date(dateStr)
@@ -210,12 +240,17 @@ export default function Reports() {
 
   const filteredIssuances = issuances.filter(i => matchesBook(i.books) && inDateRange(i.issued_at))
   const filteredSales = sales.filter(s => matchesBook(s.books) && inDateRange(s.sold_at))
-  const filteredAllotments = allotments.filter(a => matchesBook(a.books) && inDateRange(a.allotted_at))
+  // Distributor filter only applies here — sales/issuances/website orders
+  // have no distributor dimension, so they stay governed by exam/medium/
+  // book/date alone even while a specific distributor is picked.
+  const filteredAllotments = allotments.filter(a =>
+    matchesBook(a.books) && inDateRange(a.allotted_at) &&
+    (distributorFilter === 'all' || a.institution_id === distributorFilter))
   const filteredWebsiteOrders = websiteOrders.filter(o => matchesWebsiteOrder(o) && o.order_date && inDateRange(o.order_date))
 
-  const hasFilters = dateFrom || dateTo || examFilter !== 'all' || mediumFilter !== 'all' || bookFilter !== 'all'
+  const hasFilters = dateFrom || dateTo || examFilter !== 'all' || mediumFilter !== 'all' || bookFilter !== 'all' || distributorFilter !== 'all'
   function clearFilters() {
-    setDateFrom(''); setDateTo(''); setExamFilter('all'); setMediumFilter('all'); setBookFilter('all')
+    setDateFrom(''); setDateTo(''); setExamFilter('all'); setMediumFilter('all'); setBookFilter('all'); setDistributorFilter('all')
   }
 
   // ---- Correct, ledger-consistent totals ----
@@ -254,9 +289,14 @@ export default function Reports() {
         issued: 0, previousIssuance: 0, issuedReversed: 0,
         sold: 0, soldReturned: 0, revenue: 0,
         allottedGiven: 0, allottedReturned: 0, allottedValue: 0,
+        available: stockByBook[key]?.available ?? null, totalIn: stockByBook[key]?.total ?? null,
       }
       return map[key]
     }
+    // Seed every book in scope first — so a book with zero movement in the
+    // filtered period (e.g. picking an exam level just to check its current
+    // stock) still shows up with its live stock, not just an absent row.
+    for (const book of booksInScope) get(book)
     for (const i of filteredIssuances) {
       const row = get(i.books)
       if (i.is_previous_issuance) row.previousIssuance += 1
@@ -285,6 +325,7 @@ export default function Reports() {
       examFilter !== 'all' ? `Exam: ${examFilter}` : null,
       mediumFilter !== 'all' ? `Medium: ${MEDIUM_LABEL[mediumFilter]}` : null,
       bookFilter !== 'all' ? `Book: ${books.find(b => b.id === bookFilter)?.title || bookFilter}` : null,
+      distributorFilter !== 'all' ? `Distributor: ${institutions.find(inst => inst.id === distributorFilter)?.name || distributorFilter}` : null,
       dateFrom ? `From: ${dateFrom}` : null,
       dateTo ? `To: ${dateTo}` : null,
     ].filter(Boolean).join(' · ') || 'All time, all books'
@@ -309,6 +350,8 @@ export default function Reports() {
         { 'Metric': 'Website Orders Revenue (₹)', 'Value': Math.round(websiteOrdersRevenue) },
         { 'Metric': 'Total Units Out (sold + issued + allotted net)', 'Value': totalUnitsOut },
         { 'Metric': 'Total Money (₹, sales + allotments + website)', 'Value': Math.round(totalMoney) },
+        { 'Metric': 'Available Now (this scope, ignores date range)', 'Value': stockAvailable },
+        { 'Metric': 'Ever Received (this scope, ignores date range)', 'Value': stockTotalReceived },
       ]), 'Summary')
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(bookSummary.map(b => ({
         'Book Title': b.title, 'Exam': b.examLevel, 'Medium': b.medium,
@@ -316,7 +359,7 @@ export default function Reports() {
         'Sold (Qty)': b.sold, 'Sold Returned (info)': b.soldReturned, 'Sale Revenue (₹)': Math.round(b.revenue),
         'Allotted Given (gross)': b.allottedGiven, 'Allotted Returned (gross)': b.allottedReturned,
         'Allotted (net)': b.allottedNet, 'Allotment Value (₹, net)': Math.round(b.allottedValue),
-        'Total Units Out': b.totalOut,
+        'Total Units Out': b.totalOut, 'Available Now': b.available ?? '—', 'Ever Received': b.totalIn ?? '—',
       }))), 'Book Summary')
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filteredIssuances.map(i => ({
         'Student Name': i.students?.name, 'Student ID': i.students?.student_id, 'Book': i.books?.title,
@@ -387,13 +430,20 @@ export default function Reports() {
           <h1 className="text-white text-2xl font-bold">Reports</h1>
           <p className="text-[#6b7280] text-sm mt-0.5">Sales, issuances, distributor allotments & website orders — quantities and money, any combination of filters</p>
         </div>
-        <button onClick={exportExcel}
-          className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all">
+        <button onClick={exportExcel} disabled={loading}
+          className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-all">
           <Download size={16} /> {tab === 'overall' ? 'Export All (6 sheets)' : 'Export Excel'}
         </button>
       </div>
 
-      {/* Filters — exam level, medium, specific book, date range — all combinable */}
+      {loading && (
+        <div className="flex items-center gap-2 bg-[#1a1a2e] border border-[#2a2a45] rounded-xl px-4 py-3 text-sm text-[#9ca3af]">
+          <div className="w-4 h-4 border-2 border-[#bd0a0a] border-t-transparent rounded-full animate-spin flex-shrink-0" />
+          Loading full history — issuances, sales, allotments and website orders (this can take a few seconds)…
+        </div>
+      )}
+
+      {/* Filters — exam level, medium, specific book, distributor, date range — all combinable */}
       <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap gap-4">
           <div>
@@ -413,6 +463,15 @@ export default function Reports() {
               <option value="all">All books</option>
               {bookOptions.map(b => <option key={b.id} value={b.id}>{b.title} {b.medium ? `(${MEDIUM_LABEL[b.medium] || b.medium})` : ''}</option>)}
             </select>
+          </div>
+          <div className="flex-1 min-w-[200px]">
+            <label className="text-[#9ca3af] text-xs mb-1 block">Distributor</label>
+            <select value={distributorFilter} onChange={e => setDistributorFilter(e.target.value)}
+              className="w-full bg-[#12121f] border border-[#2a2a45] rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-[#bd0a0a]">
+              <option value="all">All distributors</option>
+              {institutions.map(inst => <option key={inst.id} value={inst.id}>{inst.name}</option>)}
+            </select>
+            <p className="text-[#6b7280] text-[10px] mt-1">Only narrows Allotments — sales/issuances have no distributor</p>
           </div>
           {hasFilters && (
             <button onClick={clearFilters}
@@ -474,7 +533,7 @@ export default function Reports() {
             ))}
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4">
               <p className="text-[#6b7280] text-xs mb-1">Total Units Out</p>
               <p className="text-white text-2xl font-bold">{loading ? '—' : totalUnitsOut}</p>
@@ -485,6 +544,16 @@ export default function Reports() {
               <p className="text-emerald-400 text-2xl font-bold">{loading ? '—' : `₹${Math.round(totalMoney).toLocaleString()}`}</p>
               <p className="text-[#6b7280] text-xs mt-1">sales + distributor value (net) + website orders</p>
             </div>
+            <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4">
+              <p className="text-[#6b7280] text-xs mb-1">Available Now (this scope)</p>
+              <p className={`text-2xl font-bold ${stockAvailable < 0 ? 'text-purple-400' : 'text-white'}`}>{loading ? '—' : stockAvailable}</p>
+              <p className="text-[#6b7280] text-xs mt-1">live Inventory total for {booksInScope.length} book{booksInScope.length === 1 ? '' : 's'} matching Exam/Medium/Book — ignores date range</p>
+            </div>
+            <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl p-4">
+              <p className="text-[#6b7280] text-xs mb-1">Ever Received (this scope)</p>
+              <p className="text-blue-300 text-2xl font-bold">{loading ? '—' : stockTotalReceived}</p>
+              <p className="text-[#6b7280] text-xs mt-1">total_qty across the same book set</p>
+            </div>
           </div>
 
           <div className="bg-[#1a1a2e] border border-[#2a2a45] rounded-xl overflow-hidden overflow-x-auto">
@@ -492,19 +561,19 @@ export default function Reports() {
               <p className="text-white font-semibold text-sm">Book-wise Breakdown</p>
               <p className="text-[#6b7280] text-xs mt-0.5">Matches current filters. Website Orders aren't broken down per book here — that data has no reliable per-book quantity (see Website Orders tab for the order-level numbers).</p>
             </div>
-            <table className="w-full min-w-[820px]">
+            <table className="w-full min-w-[960px]">
               <thead>
                 <tr className="border-b border-[#2a2a45]">
-                  {['BOOK', 'ISSUED', 'SOLD', 'REVENUE', 'ALLOTTED (NET)', 'ALLOT. RETURNS', 'DISTRIBUTOR VALUE', 'TOTAL OUT'].map(h => (
+                  {['BOOK', 'ISSUED', 'SOLD', 'REVENUE', 'ALLOTTED (NET)', 'ALLOT. RETURNS', 'DISTRIBUTOR VALUE', 'TOTAL OUT', 'AVAILABLE NOW', 'EVER RECEIVED'].map(h => (
                     <th key={h} className="text-left text-[#6b7280] text-xs font-medium px-5 py-3">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#2a2a45]">
                 {loading ? [...Array(5)].map((_, i) => (
-                  <tr key={i}>{[...Array(8)].map((_, j) => (<td key={j} className="px-5 py-3"><div className="h-4 bg-[#2a2a45] rounded animate-pulse" /></td>))}</tr>
+                  <tr key={i}>{[...Array(10)].map((_, j) => (<td key={j} className="px-5 py-3"><div className="h-4 bg-[#2a2a45] rounded animate-pulse" /></td>))}</tr>
                 )) : bookSummary.length === 0 ? (
-                  <tr><td colSpan={8} className="text-center text-[#6b7280] py-10 text-sm">No data for the selected filters</td></tr>
+                  <tr><td colSpan={10} className="text-center text-[#6b7280] py-10 text-sm">No data for the selected filters</td></tr>
                 ) : bookSummary.map((b, idx) => (
                   <tr key={idx} className="hover:bg-[#12121f] transition-colors">
                     <td className="px-5 py-3 text-white text-sm font-medium">{b.title}</td>
@@ -515,6 +584,8 @@ export default function Reports() {
                     <td className="px-5 py-3 text-teal-400 text-sm font-semibold">{b.allottedReturned || '—'}</td>
                     <td className="px-5 py-3 text-orange-300 text-sm font-medium">{b.allottedValue !== 0 ? `₹${Math.round(b.allottedValue).toLocaleString()}` : '—'}</td>
                     <td className="px-5 py-3 text-white text-sm font-bold">{b.totalOut}</td>
+                    <td className={`px-5 py-3 text-sm font-semibold ${b.available == null ? 'text-[#6b7280]' : b.available < 0 ? 'text-purple-400' : 'text-emerald-400'}`}>{b.available ?? '—'}</td>
+                    <td className="px-5 py-3 text-blue-300 text-sm">{b.totalIn ?? '—'}</td>
                   </tr>
                 ))}
               </tbody>
